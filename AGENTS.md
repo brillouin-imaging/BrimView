@@ -1,0 +1,1 @@
+Whenever your task requires understanding or modifying patterns and/or code that is related to panel/param, make use of the skills in this repository as well as the documentation (whose index for llms can be found at https://panel.holoviz.org/en/docs/latest/llms.txt).
