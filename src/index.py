@@ -3,22 +3,17 @@ from os import path as os_path
 
 import brimview_widgets
 from brimview_widgets.logging import logger
-from brimview_widgets.environment import running_from_pyodide
-import brimfile as bls  # Force import of brimfile
+from brimview_widgets.environment import is_pyodide_ui
+import brimfile as bls
 
 from brimview_widgets.lazy_tabs import ActiveTabWatcher
 from brimview_widgets.widgets import BrimViewPage
 
 import panel as pn
 import holoviews as hv
-import xarray as xr  # Force import of xarray
-import scipy
-import numpy as np  # Force import of numpy
-import tifffile  # Force import of tifffile
-
-import HDF5_BLS_treat # Force import of HDF5_BLS_treat
 
 __version__ = brimview_widgets.__version__
+use_pyodide_ui = is_pyodide_ui()
 
 hv.extension("bokeh")  # or 'plotly'/'matplotlib' depending on your use
 pn.extension("plotly", "filedropper", "jsoneditor", "tabulator", "modal", notifications=True)
@@ -54,7 +49,7 @@ def parse_query_params(file_widget: "brimview_widgets.TinkerFileSelector"):
     Important: this function should be called only after all the widgets are loaded
     """
     query_params = pn.state.location.query_params
-    if 'S3_loc' in query_params and not running_from_pyodide:
+    if 'S3_loc' in query_params and not use_pyodide_ui:
         # TODO make it work also in Pyodide
         assert isinstance(file_widget, brimview_widgets.TinkerFileSelector)
         file_widget.input_and_load_s3_file(query_params['S3_loc'])
@@ -123,6 +118,21 @@ MUI_THEME = {
     },
 }
 
+# Inject the JSPI browser-support check into <head> only when `panel convert` builds the
+# Pyodide HTML (`pyodide=True` is set by `panel.io.convert`, never by `panel serve`).
+PYODIDE_JSPI_TEMPLATE = """{% extends base %}
+{% block preamble %}
+{{ super() }}
+{% if pyodide %}
+<script>
+if (!(typeof WebAssembly !== "undefined" && "Suspending" in WebAssembly)) {
+  window.location.replace("./no_jspi.html");
+}
+</script>
+{% endif %}
+{% endblock %}
+"""
+
 layout = BrimViewPage(
     title="BrimView - a web-based Brillouin viewer and analyzer",
     header=[header_row],
@@ -136,10 +146,12 @@ layout = BrimViewPage(
     main=[main_tabs],
     logo=resource_path("./src/BrimView.png"),
     favicon=resource_path("./src/BrimView.png"),
+    site_url="" if use_pyodide_ui else "/",
     theme_config=MUI_THEME,
+    template=PYODIDE_JSPI_TEMPLATE,
 )
 
-if running_from_pyodide:
+if use_pyodide_ui:
     # This apparently needs to be loaded here to work nicely
     custom_file_loader = brimview_widgets.CustomJSFileInput()
     sidebar.append(custom_file_loader)
@@ -155,7 +167,7 @@ def build_ui():
         )
 
     logger.info("Building UI")
-    if running_from_pyodide:  # We're in the Pyodide case
+    if use_pyodide_ui:  # We're in the Pyodide case (or prerendering its preview)
         # Creating the file input widget
 
         FileSelector = brimview_widgets.BlsFileInput()

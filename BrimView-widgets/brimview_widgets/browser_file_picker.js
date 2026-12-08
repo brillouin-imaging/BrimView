@@ -2,7 +2,8 @@
 //
 // Why this is JS and not a Python callback: a browser only opens a file dialog from inside a real
 // user click, so the click handler has to be synchronous JS. The picked File objects then go
-// straight to the Pyodide worker with postMessage (they can't travel through Bokeh).
+// straight to the Pyodide worker over a per-instance BroadcastChannel (Bokeh cannot structured-clone
+// disk-backed File handles without loading their contents into memory).
 //
 // The two buttons are ordinary pmui buttons passed in as `Child`ren by Python. We never look them up
 // by id or through Bokeh internals: `model.get_child()` hands us their elements directly.
@@ -89,16 +90,16 @@ export function render({ model, el }) {
       .catch((error) => model.send_msg({ error: String(error) }));
   });
 
+  // Per-instance BroadcastChannel shared with the worker-side CustomJSFileInput.
   // Errors that happen in the worker *before* Python takes over (Python-side errors are notified from
-  // Python itself). Forwarded to Python so that they end up as a regular toast.
-  const worker = findWorker();
-  const onWorkerMessage = ({ data }) => {
-    if (data?.type === "file_load_error" && data.target === model.uid) {
+  // Python itself) arrive here and are forwarded to Python so they end up as a regular toast.
+  const channel = new BroadcastChannel(`brimview-file-picker-${model.uid}`);
+  channel.onmessage = ({ data }) => {
+    if (data?.type === "file_load_error") {
       model.send_msg({ error: data.message });
     }
   };
-  worker?.addEventListener("message", onWorkerMessage);
-  model.on("remove", () => worker?.removeEventListener("message", onWorkerMessage));
+  model.on("remove", () => channel.close());
 
   function makeInput(attributes) {
     const input = Object.assign(document.createElement("input"), { type: "file", hidden: true }, attributes);
@@ -115,18 +116,16 @@ export function render({ model, el }) {
   }
 
   // `paths` (dropped folders only) holds each file's path relative to the drop, because expando
-  // properties on a File do not survive postMessage; the worker re-attaches them.
+  // properties on a File do not survive structured cloning; the worker re-attaches them.
   function post(files, paths) {
     if (files.length === 0) return;
 
-    const currentWorker = findWorker();
-    if (!currentWorker) {
+    if (!model.is_pyodide) {
       model.send_msg({ error: "No Pyodide worker found: local files can only be loaded in the browser (Pyodide) build." });
       return;
     }
-    // Picked up by `handleLoadFile` in src/zarr_wrapper.js, which calls
-    // brimview_widgets.browser_file_selectors.on_files_picked(target, files) in Python.
-    currentWorker.postMessage({ type: "load_file", target: model.uid, files, paths });
+    // Received by the worker-side BroadcastChannel registered in CustomJSFileInput.
+    channel.postMessage({ type: "load_file", files, paths });
   }
 }
 
@@ -154,13 +153,4 @@ async function collectDropped(entries) {
   // A single dropped file is passed as is (e.g. a .zip); only folders need relative paths.
   const isFolder = entries.some((entry) => entry.isDirectory);
   return { files, paths: isFolder ? paths : undefined };
-}
-
-function findWorker() {
-  // Panel's generated page declares `const pyodideWorker = new Worker(...)` in a classic <script>.
-  // A top-level `const` is visible by bare name to every script and module, but it is NOT a
-  // property of `window`. build_webapp.py also publishes it as `window.pyodideWorker`, which is
-  // the contract we rely on; the bare name is a fallback for pages built without that patch.
-  if (globalThis.pyodideWorker) return globalThis.pyodideWorker;
-  return typeof pyodideWorker !== "undefined" ? pyodideWorker : undefined;
 }

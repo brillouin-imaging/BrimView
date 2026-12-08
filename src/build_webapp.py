@@ -1,16 +1,48 @@
-
+import base64
+import hashlib
 import os
-import subprocess
 import pathlib
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
-
+import zipfile
 from importlib.metadata import version
-import warnings
 
-from webapp_build_utils import replace_library_with_url
+# region === Settings ===
+
+MIN_PANEL_VERSION = (1, 11)
+
+WIDGETS_PROJECT_DIR = pathlib.Path("./BrimView-widgets")
+PROJECT_FILE = pathlib.Path("./src/index.py")
+NO_JSPI_FILE = pathlib.Path("./src/no_jspi.html")
+LOGO_FILE = pathlib.Path("./src/BrimView.png")
+OUTPUT_DIR = pathlib.Path("pyodide")
+
+# Empty stub wheels packed into `index.resources.zip` so `micropip` satisfies metadata-only
+# dependencies that are unused inside Pyodide (BrimView reads Zarr through JS in the browser).
+# Can be removed once `brimfile` marks `zarr` with `; sys_platform != "emscripten"`.
+STUB_PACKAGES = [
+    ("zarr", "3.1.2"),
+]
+
+# Explicit PyPI packages installed alongside Panel, Bokeh, and the packed local wheels.
+PYODIDE_REQUIREMENTS = [
+    "HDF5_BLS_treat",
+    "holoviews",
+    "numpy",
+    "scipy",
+    "tifffile",
+    "xarray",
+]
+
+# Use the pre-compiled (pyc) Pyodide build (faster startup; set False if debugging pyc issues,
+# see https://github.com/pyodide/pyodide/issues/3269).
+USE_COMPILED_FLAG = True
+
+# endregion
+
 
 # region === Helper functions ===
 
@@ -18,45 +50,44 @@ def check_panel_version():
     panel_version = version("panel")
     print("Installed Panel version:", panel_version)
     major, minor, *_ = map(int, panel_version.split("."))
-    if major == 1 and minor>=11:
-        if minor>11:
-            warnings.warn(f"Panel version {panel_version} was not tested, it might not work as expected")
-    else:
-        raise ValueError(f"Panel version {panel_version} is not supported")
+    if (major, minor) < MIN_PANEL_VERSION:
+        min_str = ".".join(map(str, MIN_PANEL_VERSION))
+        raise ValueError(
+            f"Panel version {panel_version} is not supported; please upgrade to >={min_str}."
+        )
 
-def build_local_widgets_wheel(widgets_project_dir, output_dir):
+
+def build_local_widgets_wheel(widgets_project_dir, output_dir) -> pathlib.Path:
     widgets_project_path = pathlib.Path(widgets_project_dir)
     if not widgets_project_path.exists():
         raise FileNotFoundError(f"Widgets project directory not found: {widgets_project_path}")
 
-    dist_dir = widgets_project_path / "dist"
-    if dist_dir.exists():
-        shutil.rmtree(dist_dir)
-
-    print(f">> Building BrimView-widgets wheel from {widgets_project_path}...")
-    subprocess.run([sys.executable, "-m", "build", "--wheel"], cwd=widgets_project_path, check=True)
-
-    wheels = sorted(dist_dir.glob("*.whl"), key=lambda p: p.stat().st_mtime, reverse=True)
-    if not wheels:
-        raise RuntimeError(f"No wheel was built in {dist_dir}")
-    wheel_path = wheels[0]
-
     output_path = pathlib.Path(output_dir)
     output_path.mkdir(parents=True, exist_ok=True)
-    destination = output_path / wheel_path.name
-    shutil.copy2(wheel_path, destination)
-    print(f">> Copied local widget wheel to {destination}")
 
-    if dist_dir.exists():
-        shutil.rmtree(dist_dir)
-        print(f">> Removed build artifacts in {dist_dir}")
+    with tempfile.TemporaryDirectory() as dist_dir:
+        print(f">> Building BrimView-widgets wheel from {widgets_project_path}...")
+        subprocess.run(
+            [sys.executable, "-m", "build", "--wheel", "--outdir", dist_dir, str(widgets_project_path)],
+            check=True,
+        )
+        wheels = sorted(pathlib.Path(dist_dir).glob("*.whl"), key=lambda p: p.stat().st_mtime, reverse=True)
+        if not wheels:
+            raise RuntimeError(f"No wheel was built in {dist_dir}")
+        destination = output_path / wheels[0].name
+        shutil.copy2(wheels[0], destination)
+        print(f">> Built local widget wheel: {destination.name}")
+        return destination
 
-    return wheel_path.name
 
-def build_brimfile_wheel(output_dir):
+def build_brimfile_wheel(output_dir) -> pathlib.Path:
+    output_path = pathlib.Path(output_dir)
+    output_path.mkdir(parents=True, exist_ok=True)
+
     with tempfile.TemporaryDirectory() as temp_dir:
         project_path = pathlib.Path(temp_dir) / "brimfile"
         dist_dir = pathlib.Path(temp_dir) / "dist"
+        print(">> Cloning and building brimfile wheel from GitHub...")
         subprocess.run(
             ["git", "clone", "https://github.com/brillouin-imaging/brimfile.git", str(project_path)],
             check=True,
@@ -69,151 +100,142 @@ def build_brimfile_wheel(output_dir):
         wheels = list(dist_dir.glob("brimfile-*.whl"))
         if len(wheels) != 1:
             raise RuntimeError(f"Expected one brimfile wheel in {dist_dir}, found {len(wheels)}")
-        output_path = pathlib.Path(output_dir)
-        output_path.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(wheels[0], output_path / wheels[0].name)
-        return wheels[0].name
-    
-def generate_mock_package_injection(inject_mock_packages):
-    lines = []
-    for name, version in inject_mock_packages:
-        lines.append(f'      micropip.add_mock_package("{name}", "{version}")')
-    python_code = "\n".join(lines)
-    return python_code
-
-def add_sitecustomize_to_env():
-    env = os.environ.copy()
-    bootstrap = os.path.abspath("src/bootstrap")
-
-    old_pythonpath = env.get("PYTHONPATH")
-
-    env["PYTHONPATH"] = (
-        bootstrap
-        if not old_pythonpath
-        else bootstrap + os.pathsep + old_pythonpath
-    )
-    return env
-
-# endregion 
-
-# region === Settings ===
-inject_mock_packages = [("zarr", "3.1.2"), ("bokeh-sampledata","2025.0")]
-widgets_project_dir = "./BrimView-widgets"
-project_file = "./src/index.py"
-no_jspi_file = "./src/no_jspi.html"
-output_dir = "pyodide"
+        destination = output_path / wheels[0].name
+        shutil.copy2(wheels[0], destination)
+        print(f">> Built brimfile wheel: {destination.name}")
+        return destination
 
 
-injection_file = f"./src/zarr_wrapper.js"  # The file you want to prepend
-injection_function= "self.toAbsoluteUrl = function(relativePath, baseUrl = self.location.href) { return new URL(relativePath, baseUrl).href;}"
+def build_stub_wheel(name: str, pkg_version: str, output_dir) -> pathlib.Path:
+    """
+    Create a minimal PEP 427 pure-Python wheel with no code and no dependencies so
+    `micropip` treats ``name==pkg_version`` as satisfied without fetching native deps.
+    """
+    dist_name = re.sub(r"[-_.]+", "_", name)
+    dist_info = f"{dist_name}-{pkg_version}.dist-info"
+    wheel_path = pathlib.Path(output_dir) / f"{dist_name}-{pkg_version}-py3-none-any.whl"
+    wheel_path.parent.mkdir(parents=True, exist_ok=True)
 
-fileinput_clause = " else if (msg.type === 'load_file') { handleLoadFile(msg); } "  # defined in zarr_wrapper.js
+    metadata_bytes = (
+        f"Metadata-Version: 2.1\n"
+        f"Name: {name}\n"
+        f"Version: {pkg_version}\n"
+        f"Summary: Empty stub wheel for Pyodide\n"
+    ).encode("utf-8")
+    wheel_bytes = (
+        "Wheel-Version: 1.0\n"
+        "Generator: brimview-build-webapp\n"
+        "Root-Is-Purelib: true\n"
+        "Tag: py3-none-any\n"
+    ).encode("utf-8")
 
-use_compiled_flag = True  # Set to True if you want to use the compiled version of Pyodide (faster but harder to debug and with some limitations, see https://github.com/pyodide/pyodide/issues/3269 )
+    def _record_line(arcname: str, data: bytes) -> str:
+        digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode("ascii")
+        return f"{arcname},sha256={digest},{len(data)}"
 
-# endregion 
+    metadata_arc = f"{dist_info}/METADATA"
+    wheel_arc = f"{dist_info}/WHEEL"
+    record_arc = f"{dist_info}/RECORD"
+    record_bytes = (
+        "\n".join([
+            _record_line(metadata_arc, metadata_bytes),
+            _record_line(wheel_arc, wheel_bytes),
+            f"{record_arc},,",
+        ])
+        + "\n"
+    ).encode("utf-8")
 
-# make sure we are running a supported panel version
-check_panel_version()
+    with zipfile.ZipFile(wheel_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(metadata_arc, metadata_bytes)
+        zf.writestr(wheel_arc, wheel_bytes)
+        zf.writestr(record_arc, record_bytes)
 
-# Build local brimview-widgets wheel and point the worker to the generated filename
-widgets_wheel_name = build_local_widgets_wheel(widgets_project_dir, output_dir)
-brimfile_wheel_name = build_brimfile_wheel(output_dir)
-overwrite_package_path = [
-    ("brimview_widgets", f"js.toAbsoluteUrl('./{widgets_wheel_name}')"),
-    ("brimfile", f"js.toAbsoluteUrl('./{brimfile_wheel_name}')"),
-]
-
-# Determine output JS filename from project_file
-worker_script = f"{output_dir}/{pathlib.Path(project_file).with_suffix('.js').name}"
-html_page = f"{output_dir}/{pathlib.Path(project_file).with_suffix('.html').name}"
-
-# region ===== Step 1: Convert to Pyodide worker
-print(">> Converting with panel...")
-if use_compiled_flag:
-    subprocess.run(
-        ["panel", "convert", project_file, "--to", "pyodide-worker", "--out", output_dir, "--compiled"],
-        check=True,
-        env = add_sitecustomize_to_env()
-    )
-else:
-    subprocess.run(
-        ["panel", "convert", project_file, "--to", "pyodide-worker", "--out", output_dir],
-        check=True,
-        env = add_sitecustomize_to_env()
-    )
-# endregion
-
-# region ===== Step 2: Modify the index.js file
-
-# === Step 2.1: Read original code and prepended JS ===
-print(">> Reading injection files...")
-prepend_code = pathlib.Path(injection_file).read_text()
-worker_code = pathlib.Path(worker_script).read_text()
+    print(f">> Generated stub wheel: {wheel_path.name}")
+    return wheel_path
 
 
-# === Step 2.2: Generate mock package injection code and add js import
-print(">> Injecting mock packages before micropip install")
-pattern = r"^\s*import\s+micropip\s*$"
-match = re.search(pattern, worker_code, re.MULTILINE)
+def _wheel_requirement(wheel_path: pathlib.Path) -> str:
+    # Using `file:` with POSIX slashes works reliably in `panel.io.convert` on both POSIX and Windows.
+    return f"file:{wheel_path.resolve().as_posix()}"
 
-if not match:
-    raise RuntimeError("❌ Could not find 'import micropip' block to inject after.")
 
-# Inject after the import micropip declaration
-injected_block = generate_mock_package_injection(inject_mock_packages)
-patched_body = worker_code[:match.end()] + ", js\n" + injected_block + worker_code[match.end():]
+def clean_generated_outputs(output_dir: pathlib.Path, app_stem: str):
+    output_dir.mkdir(parents=True, exist_ok=True)
+    for stale in [
+        output_dir / f"{app_stem}.html",
+        output_dir / f"{app_stem}.js",
+        output_dir / f"{app_stem}.resources.zip",
+        *output_dir.glob("*.whl"),
+    ]:
+        if stale.exists():
+            stale.unlink()
 
-# === Step 2.3: Inject the conditional clause for the file input
-print(">> Injecting function call into Worker...")
-pattern = r"(else if \(msg\.type === 'patch'\))"
-match = re.search(pattern, patched_body)
-if not match:
-    raise RuntimeError(r"❌ Could not find 'else if \(msg\.type === 'patch'\)' block to inject before.")
-# Insert function call before await line
-injected_block = f"{fileinput_clause}\n  {match.group(1)}"
-patched_body = patched_body[:match.start()] + injected_block + patched_body[match.end():]
-
-# === Step 2.4: Replace library with URL in worker script
-print(">> Replacing library with URL in worker script...")
-for overwrite in overwrite_package_path:
-    lib_name, custom_url = overwrite
-    patched_body = replace_library_with_url(patched_body, lib_name, custom_url)
-
-# === Step 2.5: Combine and save
-print(">> Saving patched worker script...")
-final_code = patched_body + "\n\n" + prepend_code.rstrip() + "\n\n" + injection_function + "\n\n" 
-pathlib.Path(worker_script).write_text(final_code)
 
 # endregion
 
-# region ===== Step 3: Modify the index.html file
 
-# === Step 3.1: Add the check of jspi
-print(">> Adding no jspi redirect...")
-html_path = pathlib.Path(html_page)
-text = html_path.read_text()
-jspi_redirect_text = 'if (!(typeof WebAssembly !== "undefined" && "Suspending" in WebAssembly)) {window.location.replace("./no_jspi.html")};\n\t\t\t' 
-# `window.pyodideWorker`: the file picker (browser_file_picker.js) posts the picked files to the worker.
-# Panel declares the worker as a top-level `const`, which is not a property of `window`, so we publish it.
-publish_worker_text = '\n\t\t\twindow.pyodideWorker = pyodideWorker;'
-pyodide_worker_line = 'const pyodideWorker = new Worker("./index.js", {type: \'module\'});'
-index = text.find(pyodide_worker_line)
-if index == -1:
-    raise ValueError(f"Couldn't find the line to inject jspi redirect in index.html")
-line_end = index + len(pyodide_worker_line)
-# add the jspi redirect before the pyodide worker line, and publish the worker right after it
-text = text[:index] + jspi_redirect_text + text[index:line_end] + publish_worker_text + text[line_end:]
-html_path.write_text(text)
+def main():
+    check_panel_version()
 
-# endregion
+    app_stem = PROJECT_FILE.stem
+    clean_generated_outputs(OUTPUT_DIR, app_stem)
 
-# region ===== Step 4: Copy additional files to the output folder
+    with tempfile.TemporaryDirectory() as wheels_dir:
+        stub_wheels = [
+            build_stub_wheel(pkg_name, pkg_ver, wheels_dir)
+            for pkg_name, pkg_ver in STUB_PACKAGES
+        ]
+        brimfile_wheel = build_brimfile_wheel(wheels_dir)
+        widgets_wheel = build_local_widgets_wheel(WIDGETS_PROJECT_DIR, wheels_dir)
 
-# === Step 4.1: Copy no_jspi.html to output folder
-print(">> Copying no_jspi.html to output folder...")
-shutil.copy2(no_jspi_file, output_dir)
+        requirements = [
+            *(_wheel_requirement(w) for w in stub_wheels),
+            _wheel_requirement(brimfile_wheel),
+            _wheel_requirement(widgets_wheel),
+            *PYODIDE_REQUIREMENTS,
+        ]
 
-# endregion
+        cmd = [
+            sys.executable,
+            "-m",
+            "panel",
+            "convert",
+            str(PROJECT_FILE),
+            "--to",
+            "pyodide-worker",
+            "--out",
+            str(OUTPUT_DIR),
+            "--requirements",
+            *requirements,
+        ]
+        if USE_COMPILED_FLAG:
+            cmd.append("--compiled")
 
-print(f"✅ Build complete. Patched worker saved to {worker_script}")
+        # Prerender the static loading preview using the Pyodide UI (CustomJSFileInput +
+        # S3FileSelector) without faking `sys.modules["pyodide"]`.
+        env = {**os.environ, "BRIMVIEW_PYODIDE_PRERENDER": "1"}
+
+        print(">> Converting with panel...")
+        subprocess.run(cmd, check=True, env=env)
+
+    # `panel convert` logs conversion errors without returning a non-zero exit code,
+    # so verify all expected build artifacts were produced.
+    for expected in (
+        OUTPUT_DIR / f"{app_stem}.html",
+        OUTPUT_DIR / f"{app_stem}.js",
+        OUTPUT_DIR / f"{app_stem}.resources.zip",
+    ):
+        if not expected.is_file():
+            raise RuntimeError(f"Expected converted artifact was not generated: {expected}")
+
+    print(">> Copying static assets (no_jspi.html, BrimView.png) to output folder...")
+    shutil.copy2(NO_JSPI_FILE, OUTPUT_DIR)
+    shutil.copy2(LOGO_FILE, OUTPUT_DIR)
+    (OUTPUT_DIR / "src").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(LOGO_FILE, OUTPUT_DIR / "src")
+
+    print(f"Build complete. Converted webapp saved to {OUTPUT_DIR}/")
+
+
+if __name__ == "__main__":
+    main()

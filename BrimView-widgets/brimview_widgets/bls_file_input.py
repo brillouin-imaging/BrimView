@@ -10,7 +10,7 @@ from panel.widgets.base import WidgetBase
 from panel.custom import PyComponent
 
 from .utils import catch_and_notify, loading_spinner
-from .environment import is_running_from_docker, running_from_pyodide
+from .environment import is_pyodide_ui, is_running_from_docker
 from .widgets import CustomPMuiCard
 from .logging import logger
 
@@ -289,7 +289,7 @@ class BlsFileInput(WidgetBase, PyComponent):
             self.data = self.bls_file.get_data(data_index)
 
     def __panel__(self):
-        if running_from_pyodide or is_running_from_docker():
+        if is_pyodide_ui() or is_running_from_docker():
             rw_toggle = None
         else:
             rw_toggle = pmui.Toggle.from_param(

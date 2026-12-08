@@ -3,23 +3,25 @@
 Loading a Zarr dataset that sits in the user's browser (a ``.zip`` file or a ``.zarr`` folder).
 
 Only meant for the Pyodide build, where Python runs in a Web Worker while the page, and therefore
-the file dialog, lives on the main thread. The whole round trip is one message each way:
+the file dialog, lives on the main thread. The two sides communicate over a per-instance
+``BroadcastChannel`` (which structured-clones ``File`` handles lazily without reading them into
+RAM, and avoids touching Panel's generated HTML/worker scripts):
 
-    main thread (browser_file_picker.js)               Pyodide worker
-    ------------------------------------               --------------
-    user clicks a button
+    main thread (browser_file_picker.js)                  Pyodide worker (this module)
+    ------------------------------------                  ----------------------------
+    user clicks a button / drops files
       -> <input type="file">.click()
          (must be synchronous JS: browsers only open
           a file dialog from inside a real click)
-      -> worker.postMessage({type: "load_file",
-                             target, files})  ------->  handleLoadFile()          (src/zarr_wrapper.js)
-                                                          -> on_files_picked()    (this module)
-                                                               -> open_browser_zarr(files) -> bls.File
-                                                               -> loader.process_path_fn(bls_file)
+      -> channel.postMessage({type: "load_file",  ----->  channel.onmessage (callPromising)
+                              files, paths})                -> loader._on_files_picked(files)
+                                                              -> open_browser_zarr(files) -> bls.File
+                                                              -> loader.process_path_fn(bls_file)
 
 Nothing is exchanged through a shared Bokeh property and no module-level global carries the
 loaded file around: the result of each step is simply the argument of the next one.
 """
+import json
 import uuid
 import weakref
 from pathlib import Path
@@ -28,12 +30,61 @@ import panel as pn
 import param
 from panel.custom import Child, JSComponent
 
+from .environment import running_from_pyodide
 from .utils import catch_and_notify
 from .widgets import CustomPMuiCard, PathSelectorMixin
 
-# The worker only knows a loader by the id it was given in `target`. Weak, so a loader that is
-# garbage-collected simply disappears from the registry.
-_loaders: "weakref.WeakValueDictionary[str, CustomJSFileInput]" = weakref.WeakValueDictionary()
+_ZARR_FILE_JS_URL = (
+    "https://cdn.jsdelivr.net/gh/brillouin-imaging/brimfile@main/src/js/zarr_file.js"
+)
+_CHANNEL_PREFIX = "brimview-file-picker-"
+
+_init_zarr_file = None
+
+# JS factory executed inside the Pyodide worker to bridge a per-instance BroadcastChannel
+# into a Python PyProxy using `callPromising` (required by JSPI / `pyodide.ffi.run_sync`).
+_ATTACH_CHANNEL_JS = """
+(channelName, handler) => {
+    const channel = new BroadcastChannel(channelName);
+    channel.onmessage = async (event) => {
+        const msg = event.data;
+        if (!msg || msg.type !== "load_file") return;
+        const { files, paths } = msg;
+        // Dropped folders: File objects lose their relative path when cloned, so it is sent separately.
+        if (paths) {
+            files.forEach((file, i) =>
+                Object.defineProperty(file, "relativePath", { value: paths[i] })
+            );
+        }
+        try {
+            // callPromising provides the JSPI promising entry point needed by run_sync.
+            // Python errors are notified from Python (`catch_and_notify`); this catch is for the rest.
+            await handler.callPromising(files);
+        } catch (error) {
+            console.error("[worker] load_file failed:", error);
+            channel.postMessage({ type: "file_load_error", message: String(error) });
+        }
+    };
+    return channel;
+}
+"""
+
+
+def _get_init_zarr_file():
+    """
+    Lazily dynamically-import ``init_file`` from brimfile's ``zarr_file.js`` inside the Pyodide
+    worker and cache it for subsequent loads.
+    """
+    global _init_zarr_file
+    if _init_zarr_file is None:
+        import pyodide.code
+        import pyodide.ffi
+
+        module = pyodide.ffi.run_sync(
+            pyodide.code.run_js(f"import({json.dumps(_ZARR_FILE_JS_URL)})")
+        )
+        _init_zarr_file = module.init_file
+    return _init_zarr_file
 
 
 def open_browser_zarr(sources):
@@ -45,22 +96,33 @@ def open_browser_zarr(sources):
     """
     import brimfile as bls
     from brimfile.file_abstraction import _zarrFile  # private, but brimfile has no public hook for JS-backed stores
-    from js import initZarrFile  # defined in src/zarr_wrapper.js
 
-    js_zarr = initZarrFile(sources)
+    init_file = _get_init_zarr_file()
+    js_zarr = init_file(sources)
     return bls.File(_zarrFile(js_zarr.zarr_file_js, filename=js_zarr.filename))
 
 
-@catch_and_notify(prefix="<b>Loading file: </b>")
-def on_files_picked(target, files):
-    """
-    Entry point called from the worker (``handleLoadFile`` in src/zarr_wrapper.js) with the Files the
-    user picked. `target` is the id of the `CustomJSFileInput` that owns the buttons.
-    """
-    loader = _loaders.get(target)
-    if loader is None:
-        raise RuntimeError(f"No file input is registered under the id {target!r}")
-    loader._after_path_select(open_browser_zarr(files))
+def _close_channel(channel, proxy):
+    try:
+        channel.close()
+    finally:
+        proxy.destroy()
+
+
+def _attach_worker_channel(uid: str, loader_ref: "weakref.ReferenceType[CustomJSFileInput]"):
+    """Open the worker-side BroadcastChannel for ``uid`` and bind cleanup to GC."""
+    import pyodide.code
+    import pyodide.ffi
+
+    def _dispatch(files):
+        loader = loader_ref()
+        if loader is not None:
+            loader._on_files_picked(files)
+
+    proxy = pyodide.ffi.create_proxy(_dispatch)
+    attach = pyodide.code.run_js(_ATTACH_CHANNEL_JS)
+    channel = attach(f"{_CHANNEL_PREFIX}{uid}", proxy)
+    return channel, proxy
 
 
 class BrowserFilePicker(JSComponent):
@@ -69,7 +131,8 @@ class BrowserFilePicker(JSComponent):
     This class only declares what the JS needs; the logic lives in `CustomJSFileInput`.
     """
 
-    uid = param.String(doc="Id sent along with the picked files, so the worker can find the owning loader")
+    uid = param.String(doc="Unique id used to pair this picker with its worker-side BroadcastChannel")
+    is_pyodide = param.Boolean(default=False, doc="Whether the worker-side Pyodide channel is active")
     zip_button = Child()
     folder_button = Child()
 
@@ -94,19 +157,30 @@ class CustomJSFileInput(PathSelectorMixin, pn.viewable.Viewer):
     def __init__(self, **params):
         super().__init__(**params)
         self._uid = uuid.uuid4().hex
-        _loaders[self._uid] = self
+        self._channel_finalizer = None
+        if running_from_pyodide:
+            channel, proxy = _attach_worker_channel(self._uid, weakref.ref(self))
+            self._channel_finalizer = weakref.finalize(self, _close_channel, channel, proxy)
         self._picker = BrowserFilePicker(
             uid=self._uid,
+            is_pyodide=running_from_pyodide,
             zip_button=pn.ui.Button(label=".zip file", color="primary", sizing_mode="stretch_width"),
             folder_button=pn.ui.Button(label=".zarr folder", color="primary", sizing_mode="stretch_width"),
             sizing_mode="stretch_width",
         )
-        self._card = CustomPMuiCard(self._picker, 
-                                    collapsed=False, # In Pyodide people probably will want to open local files
-                                    collapsible=True,
-                                    sizing_mode="stretch_width",
-                                    title="Local data", 
-                                    margin=5)
+        self._card = CustomPMuiCard(
+            self._picker,
+            collapsed=False,  # In Pyodide people probably will want to open local files
+            collapsible=True,
+            sizing_mode="stretch_width",
+            title="Local data",
+            margin=5,
+        )
+
+    @catch_and_notify(prefix="<b>Loading file: </b>")
+    def _on_files_picked(self, files):
+        """Handle the JS ``File`` objects received over the BroadcastChannel."""
+        self._after_path_select(open_browser_zarr(files))
 
     def __panel__(self):
         return self._card
