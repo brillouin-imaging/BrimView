@@ -13,6 +13,12 @@ ARG METRICS_PORT=9100
 ENV ENABLE_PROMETHEUS=${ENABLE_PROMETHEUS}
 ENV METRICS_PORT=${METRICS_PORT}
 
+# Toggle pod-level CPU/memory logging (analytics/resource_monitor.py).
+# Currently disabled; build with --build-arg ENABLE_RESOURCE_MONITORING=true
+# (or override at runtime with -e ENABLE_RESOURCE_MONITORING=true) to re-enable.
+ARG ENABLE_RESOURCE_MONITORING=false
+ENV ENABLE_RESOURCE_MONITORING=${ENABLE_RESOURCE_MONITORING}
+
 # Install optional Python dependency only when Prometheus is enabled.
 RUN if [ "$ENABLE_PROMETHEUS" = "true" ] || [ "$ENABLE_PROMETHEUS" = "1" ]; then \
             pip install --no-cache-dir prometheus_client; \

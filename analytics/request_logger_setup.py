@@ -86,6 +86,8 @@ Configure via environment variables:
                                (default false -- matches Dockerfile.analytics's
                                own ARG ENABLE_PROMETHEUS=false default)
   METRICS_PORT                port for the Prometheus /metrics endpoint (default 9100)
+  ENABLE_RESOURCE_MONITORING  true/false toggle for CPU/memory logging, handled
+                                in resource_monitor.py (default true)
 """
 
 import ipaddress

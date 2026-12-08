@@ -50,6 +50,7 @@ Usable two ways:
      Metrics API version instead.
 
 Configure via environment variables:
+  ENABLE_RESOURCE_MONITORING  true/false master switch (default true)
   RESOURCE_DB                 path to this module's own sqlite file
                                 (default /data/resource_usage.db)
   RESOURCE_SAMPLE_SECONDS      how often to sample (default 10)
@@ -65,6 +66,18 @@ import sqlite3
 import threading
 import time
 from datetime import datetime, timedelta, timezone
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+# Master switch for resource (CPU/memory) logging. Set to False here, or
+# export ENABLE_RESOURCE_MONITORING=false, to disable it entirely:
+# start_monitoring() then does nothing (no DB file, no sampling thread).
+ENABLE_RESOURCE_MONITORING = _env_bool("ENABLE_RESOURCE_MONITORING", True)
 
 DB_PATH = os.environ.get("RESOURCE_DB", "/data/resource_usage.db")
 SAMPLE_SECONDS = int(os.environ.get("RESOURCE_SAMPLE_SECONDS", "10"))
@@ -280,7 +293,13 @@ def _monitor_loop() -> None:
 
 
 def start_monitoring() -> None:
-    """Call once, early, before serving traffic (e.g. from a --setup script)."""
+    """Call once, early, before serving traffic (e.g. from a --setup script).
+
+    No-op if ENABLE_RESOURCE_MONITORING is False.
+    """
+    if not ENABLE_RESOURCE_MONITORING:
+        log.info("Resource monitoring disabled (ENABLE_RESOURCE_MONITORING=false)")
+        return
     conn = _init_db()
     conn.close()
     _sample_once(event="started")  # marks exactly when this process began
