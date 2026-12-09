@@ -1,3 +1,5 @@
+import math
+import numbers
 import warnings
 
 import panel as pn
@@ -71,6 +73,72 @@ NO_ANALYSIS_MESSAGE = (
 # fully transparent (an 8-digit hex colour with alpha 00).
 MASK_CMAP = ["#808080", "#00000000"]
 MASK_ALPHA = 0.6
+
+
+def _is_valid_pixel_size_value(value) -> bool:
+    """Return True if `value` is a finite, positive real number suitable as a pixel size."""
+    if isinstance(value, (bool, np.bool_)):
+        return False
+    if not isinstance(value, (numbers.Real, np.integer, np.floating)):
+        return False
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(numeric) and numeric > 0
+
+
+def _sanitize_pixel_size_item(item) -> bls.Metadata.Item:
+    """
+    Normalize a single pixel-size component into a valid `bls.Metadata.Item`.
+
+    Missing or invalid values — including `None`, `np.nan`, non-finite or non-positive
+    numbers, booleans, and non-numeric values (e.g. `pd.NA`) — fall back to
+    `bls.Metadata.Item(1, "px")`.
+    """
+    if isinstance(item, bls.Metadata.Item):
+        value = item.value
+        units = item.units
+        default_units = None
+    else:
+        value = item
+        units = "Unknown"
+        default_units = "Unknown"
+
+    if not _is_valid_pixel_size_value(value):
+        return bls.Metadata.Item(1, "px")
+
+    if not isinstance(units, str) or not units:
+        units = default_units
+
+    return bls.Metadata.Item(value, units)
+
+
+def _sanitize_pixel_sizes(
+    px_sizes,
+) -> tuple[bls.Metadata.Item, bls.Metadata.Item, bls.Metadata.Item]:
+    """
+    Normalize a 3-component `(z, y, x)` pixel-size sequence into 3 valid `bls.Metadata.Item`s.
+
+    If `px_sizes` itself is `None` or does not have 3 elements, every component falls
+    back to `bls.Metadata.Item(1, "px")`.
+    """
+    if isinstance(px_sizes, (str, bytes)):
+        items = []
+    else:
+        try:
+            items = list(px_sizes)
+        except TypeError:
+            items = []
+
+    if len(items) != 3:
+        return (
+            bls.Metadata.Item(1, "px"),
+            bls.Metadata.Item(1, "px"),
+            bls.Metadata.Item(1, "px"),
+        )
+
+    return tuple(_sanitize_pixel_size_item(item) for item in items)
 
 
 def get_linear_colormaps() -> dict:
@@ -403,16 +471,9 @@ class BlsDataVisualizer(WidgetBase, PyComponent):
                 unit=self.bls_analysis.get_units(self.result_quantity, target_peak),
             )
 
-        if isinstance(px_units[0], float):
-            px_units = (
-                bls.Metadata.Item(px_units[0], "Unknown"),
-                bls.Metadata.Item(px_units[1], "Unknown"),
-                bls.Metadata.Item(px_units[2], "Unknown"),
-            )
-        # Converting into a holoview Dataset, with the correct dimension and metadata
-        px_units: tuple[bls.Metadata.Item, bls.Metadata.Item, bls.Metadata.Item] = (
-            px_units
-        )
+        # Converting into a holoview Dataset, with the correct dimension and metadata.
+        # Any missing/invalid component (None, np.nan, etc.) falls back to 1 px.
+        px_units = _sanitize_pixel_sizes(px_units)
         if self.use_physical_units:
             (self.z_px, self.y_px, self.x_px) = px_units
             # There seems to be a bug in the current BLS software, so placeholder
@@ -489,9 +550,7 @@ class BlsDataVisualizer(WidgetBase, PyComponent):
         spatial_map = getattr(data, "_spatial_map", None)
         if getattr(data, "_sparse", False) and spatial_map is not None:
             img_data[np.asarray(spatial_map) < 0] = np.nan
-        px_size = getattr(data, "_spatial_map_px_size", None)
-        if px_size is None:
-            px_size = 3 * (bls.Metadata.Item(1, None),)
+        px_size = _sanitize_pixel_sizes(getattr(data, "_spatial_map_px_size", None))
 
         vunit = hv.Dimension("max_PSD", label="Max PSD", unit=PSD_units)
         result = (img_data, px_size, vunit)
@@ -602,7 +661,7 @@ class BlsDataVisualizer(WidgetBase, PyComponent):
                     unit = self.z_px.units
         else:
             unit = "px"
-        label = f"{self.img_axis_1}{self.img_axis_2}-{self.img_axis_3}:{self.slices[self.img_axis_3_slice]}{unit}"
+        label = f"{self.img_axis_1}{self.img_axis_2}-{self.img_axis_3}:{self.slices[self.img_axis_3_slice]}{unit or ''}"
         return label
 
     # Clearing the mask is deliberately its own watcher, not something
@@ -903,7 +962,14 @@ class BlsDataVisualizer(WidgetBase, PyComponent):
                 round(y / self.y_px.value),
                 round(x / self.x_px.value),
             )
-            unit = f"(z={z:.2f} {self.z_px.units}, y={y:.2f} {self.y_px.units}, x={x:.2f} {self.x_px.units})"
+            def _format_coord(axis, coord, px):
+                return f"{axis}={coord:.2f} {px.units}" if px.units else f"{axis}={coord:.2f}"
+
+            unit = (
+                f"({_format_coord('z', z, self.z_px)}, "
+                f"{_format_coord('y', y, self.y_px)}, "
+                f"{_format_coord('x', x, self.x_px)})"
+            )
             index = f"(z={ self.dataset_zyx_click[0]}, y={ self.dataset_zyx_click[1]}, x={self.dataset_zyx_click[2]})"
             user_msg = f"Clicked on pixel: \n 🌍: {unit} \n 🔢: {index}"
             logger.info(user_msg)

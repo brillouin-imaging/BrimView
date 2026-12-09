@@ -1,11 +1,16 @@
+import brimfile as bls
 import holoviews as hv
 import numpy as np
+import pandas as pd
 import panel as pn
 import pytest
 import xarray as xr
 
 import brimview_widgets.bls_data_visualizer as visualizer_module
-from brimview_widgets.bls_data_visualizer import BlsDataVisualizer
+from brimview_widgets.bls_data_visualizer import (
+    BlsDataVisualizer,
+    _sanitize_pixel_sizes,
+)
 from brimview_widgets.bls_file_input import BlsFileInput
 
 
@@ -159,3 +164,161 @@ def test_mask_overlay_has_fixed_color_range_and_transparent_selection(
     assert list(mapper.palette) == visualizer_module.MASK_CMAP
     assert mapper.palette[1].endswith("00") and len(mapper.palette[1]) == 9
     assert plot.handles["glyph"].global_alpha == visualizer_module.MASK_ALPHA
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [
+        None,
+        np.nan,
+        float("nan"),
+        np.float32("nan"),
+        np.float64("nan"),
+        np.inf,
+        -np.inf,
+        0,
+        0.0,
+        -1.5,
+        True,
+        False,
+        pd.NA,
+        pd.NaT,
+    ],
+)
+@pytest.mark.parametrize("axis_idx", [0, 1, 2])
+def test_sanitize_pixel_sizes_replaces_missing_component(missing, axis_idx):
+    raw_values = [1.5, 2.5, 3.5]
+    raw_values[axis_idx] = missing
+
+    # Tuple of Metadata.Item (standard brimfile output)
+    items = tuple(bls.Metadata.Item(v, "um") for v in raw_values)
+    sanitized = _sanitize_pixel_sizes(items)
+    for i, item in enumerate(sanitized):
+        assert isinstance(item, bls.Metadata.Item)
+        if i == axis_idx:
+            assert item.value == 1
+            assert item.units == "px"
+        else:
+            assert item.value == raw_values[i]
+            assert item.units == "um"
+
+    # Tuple of raw values (legacy / non-Metadata.Item output)
+    sanitized_raw = _sanitize_pixel_sizes(tuple(raw_values))
+    for i, item in enumerate(sanitized_raw):
+        assert isinstance(item, bls.Metadata.Item)
+        if i == axis_idx:
+            assert item.value == 1
+            assert item.units == "px"
+        else:
+            assert item.value == raw_values[i]
+            assert item.units == "Unknown"
+
+
+def test_sanitize_pixel_sizes_handles_missing_container_and_empty_units():
+    for bad_container in (None, (1.0, 2.0), "abc"):
+        sanitized = _sanitize_pixel_sizes(bad_container)
+        assert [(p.value, p.units) for p in sanitized] == [
+            (1, "px"),
+            (1, "px"),
+            (1, "px"),
+        ]
+
+    # Valid numeric values with None / empty / non-string units
+    items = (
+        bls.Metadata.Item(1.0, None),
+        bls.Metadata.Item(2.0, ""),
+        bls.Metadata.Item(3.0, np.nan),
+    )
+    sanitized_units = _sanitize_pixel_sizes(items)
+    assert [(p.value, p.units) for p in sanitized_units] == [
+        (1.0, None),
+        (2.0, None),
+        (3.0, None),
+    ]
+
+
+def _create_brim_with_pixel_size(path, px_size, *, shape=(2, 4, 5), with_analysis=True):
+    freq = np.linspace(-10, 10, 32)
+    psd = np.ones(shape + (len(freq),), dtype=float)
+    f = bls.File.create(str(path))
+    data = f.create_data_group(psd, freq, px_size, name="Data1")
+    if with_analysis:
+        peak = dict(
+            shift=np.arange(np.prod(shape), dtype=float).reshape(shape) + 5.0,
+            shift_units="GHz",
+            width=np.full(shape, 0.5),
+            width_units="GHz",
+            amplitude=np.full(shape, 100.0),
+            amplitude_units="a.u.",
+            offset=np.full(shape, 10.0),
+            offset_units="a.u.",
+        )
+        data.create_analysis_results_group(peak, name="Fit1")
+    f.close()
+
+
+@pytest.mark.parametrize("with_analysis", [True, False])
+@pytest.mark.parametrize(
+    "px_size,expected",
+    [
+        ((None, 2.0, 3.0), [(1, "px"), (2.0, "um"), (3.0, "um")]),
+        ((1.5, None, 3.0), [(1.5, "um"), (1, "px"), (3.0, "um")]),
+        ((1.5, 2.0, None), [(1.5, "um"), (2.0, "um"), (1, "px")]),
+        ((None, None, None), [(1, "px"), (1, "px"), (1, "px")]),
+        ((np.nan, 2.0, 3.0), [(1, "px"), (2.0, "um"), (3.0, "um")]),
+        ((1.5, np.nan, np.nan), [(1.5, "um"), (1, "px"), (1, "px")]),
+    ],
+)
+def test_visualizer_handles_none_and_nan_pixel_sizes(
+    tmp_path, monkeypatch, with_analysis, px_size, expected
+):
+    hv.extension("bokeh")
+    pn.extension(notifications=True)
+    monkeypatch.setattr(visualizer_module, "_defer_param_update", lambda fn: fn())
+
+    shown = []
+
+    class Capture:
+        def __getattr__(self, kind):
+            return lambda message, *args, **kwargs: shown.append((kind, message))
+
+    monkeypatch.setattr(
+        type(pn.state), "notifications", property(lambda self: Capture())
+    )
+
+    path = tmp_path / "missing_px.brim.zip"
+    _create_brim_with_pixel_size(path, px_size, with_analysis=with_analysis)
+
+    file_input = BlsFileInput()
+    file_input.__panel__()
+    viz = BlsDataVisualizer(file_input)
+    viz.__panel__()
+
+    file_input.external_file_update(bls.File(str(path), mode="r"))
+
+    assert [(viz.z_px.value, viz.z_px.units), (viz.y_px.value, viz.y_px.units), (viz.x_px.value, viz.x_px.units)] == expected
+    assert [n for n in shown if n[0] in ("warning", "error")] == []
+
+    # Rendering, axis switching, physical-units table, clicking, and toggling all work
+    plot = hv.renderer("bokeh").get_plot(viz._masked_dmap)
+    assert np.isfinite(plot.state.aspect_ratio)
+    assert "None" not in viz._img_dimension_label()
+
+    df = viz.phys_unit_widget()
+    assert list(df["physical size"]) == [expected[2][0], expected[1][0], expected[0][0]]
+    assert list(df["unit"]) == [expected[2][1], expected[1][1], expected[0][1]]
+
+    viz.img_axis_3_slice = 1
+    viz._update_click_param(x=2 * viz.x_px.value, y=1 * viz.y_px.value)
+    assert viz.dataset_zyx_click == (1, 1, 2)
+
+    viz.img_axis_1 = "z"
+    assert np.isfinite(plot.state.aspect_ratio)
+
+    viz.use_physical_units = False
+    assert [(viz.z_px.value, viz.z_px.units), (viz.y_px.value, viz.y_px.units), (viz.x_px.value, viz.x_px.units)] == [
+        (1, "px"),
+        (1, "px"),
+        (1, "px"),
+    ]
+    assert [n for n in shown if n[0] in ("warning", "error")] == []
