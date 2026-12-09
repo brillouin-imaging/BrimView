@@ -22,6 +22,9 @@ def _make_brim_file(
     anti_stokes_offset="omit",
     stokes_offset="omit",
     include_amplitude=True,
+    with_analysis=True,
+    nan_psd_indices=(),
+    nan_freq_indices=(),
     fit_model=bls.Data.AnalysisResults.FitModel.Lorentzian,
 ):
     z, y, x = np.meshgrid(*(range(n) for n in shape), indexing="ij")
@@ -32,10 +35,15 @@ def _make_brim_file(
     as_offset_val = 0.0 if anti_stokes_offset == "omit" else np.nan_to_num(anti_stokes_offset, nan=0.0)
     s_offset_val = 0.0 if stokes_offset == "omit" else np.nan_to_num(stokes_offset, nan=0.0)
 
+    freq = FREQ.copy()
     psd = (
-        CurveFitModel.lorentzian(FREQ, as_offset_val, amplitude[..., None], shift[..., None], width[..., None])
-        + CurveFitModel.lorentzian(FREQ, s_offset_val, amplitude[..., None], -shift[..., None], width[..., None])
+        CurveFitModel.lorentzian(freq, as_offset_val, amplitude[..., None], shift[..., None], width[..., None])
+        + CurveFitModel.lorentzian(freq, s_offset_val, amplitude[..., None], -shift[..., None], width[..., None])
     )
+    if nan_psd_indices:
+        psd[..., list(nan_psd_indices)] = np.nan
+    if nan_freq_indices:
+        freq[list(nan_freq_indices)] = np.nan
 
     def make_peak(sign, offset_spec):
         peak = dict(
@@ -53,13 +61,14 @@ def _make_brim_file(
         return peak
 
     f = bls.File.create(str(path))
-    data = f.create_data_group(psd, FREQ, PIXEL_SIZE_UM, name="Data1")
-    data.create_analysis_results_group(
-        make_peak(1, anti_stokes_offset),
-        make_peak(-1, stokes_offset),
-        name="Fit1",
-        fit_model=fit_model,
-    )
+    data = f.create_data_group(psd, freq, PIXEL_SIZE_UM, name="Data1")
+    if with_analysis:
+        data.create_analysis_results_group(
+            make_peak(1, anti_stokes_offset),
+            make_peak(-1, stokes_offset),
+            name="Fit1",
+            fit_model=fit_model,
+        )
     f.close()
     return shift, width, amplitude
 
@@ -271,3 +280,83 @@ def test_func_with_bls_args_defaults_offset_to_zero():
         np.testing.assert_allclose(
             model.func_with_bls_args(x, 5.0, 0.6, 100.0, None), expected
         )
+
+
+@pytest.mark.parametrize("with_analysis", [True, False])
+@pytest.mark.parametrize(
+    "nan_psd_indices, nan_freq_indices",
+    [
+        ((0, 10, 64, 127), ()),
+        ((), (0, 20, 64, 127)),
+        ((5, 64, 100), (0, 64, 120)),
+    ],
+)
+def test_auto_refit_ignores_nans_in_psd_and_frequency(
+    spectrum_env, tmp_path, with_analysis, nan_psd_indices, nan_freq_indices
+):
+    path = tmp_path / "nan_spectrum.brim.zip"
+    shift, width, amplitude = _make_brim_file(
+        path,
+        with_analysis=with_analysis,
+        nan_psd_indices=nan_psd_indices,
+        nan_freq_indices=nan_freq_indices,
+    )
+
+    spectrum_env.load(path)
+    spectrum_env.click(z=0, y=1, x=2)
+    spectrum_env.spectrum.auto_refit._process_switch.value = True
+    overlay = spectrum_env.spectrum.plot_spectrum()
+
+    # Without analysis, water reference warning is expected (no wavelength in test file)
+    problems = [
+        n for n in spectrum_env.problems() if "water" not in n[1]
+    ]
+    assert problems == []
+
+    expected_elements = 4 if with_analysis else 2
+    assert len(overlay) == expected_elements
+    hv.renderer("bokeh").get_plot(overlay)
+
+    fit = spectrum_env.spectrum.auto_refit.fitted_parameters.set_index(
+        ["Peak", "Parameter"]
+    )
+    assert fit.loc[("0", "nu0"), "Value"] == pytest.approx(shift[0, 1, 2], abs=0.05)
+    assert fit.loc[("1", "nu0"), "Value"] == pytest.approx(-shift[0, 1, 2], abs=0.05)
+    assert abs(fit.loc[("0", "gamma"), "Value"]) == pytest.approx(
+        width[0, 1, 2], abs=0.05
+    )
+    assert fit.loc[("0", "a"), "Value"] == pytest.approx(amplitude[0, 1, 2], rel=0.05)
+
+
+@pytest.mark.parametrize("with_analysis", [True, False])
+@pytest.mark.parametrize(
+    "nan_psd_indices, nan_freq_indices",
+    [
+        (tuple(range(len(FREQ))), ()),  # all-NaN PSD
+        ((), tuple(range(len(FREQ)))),  # all-NaN frequency
+        (tuple(range(len(FREQ) - 3)), ()),  # too few finite points for fit
+    ],
+)
+def test_auto_refit_warns_cleanly_when_too_few_finite_points(
+    spectrum_env, tmp_path, with_analysis, nan_psd_indices, nan_freq_indices
+):
+    path = tmp_path / "insufficient_finite.brim.zip"
+    _make_brim_file(
+        path,
+        with_analysis=with_analysis,
+        nan_psd_indices=nan_psd_indices,
+        nan_freq_indices=nan_freq_indices,
+    )
+
+    spectrum_env.load(path)
+    spectrum_env.click(z=0, y=1, x=1)
+    spectrum_env.spectrum.auto_refit._process_switch.value = True
+    overlay = spectrum_env.spectrum.plot_spectrum()
+
+    assert overlay is not None
+    hv.renderer("bokeh").get_plot(overlay)
+    refit_warnings = [
+        msg for kind, msg in spectrum_env.notifications if kind == "warning" and "Auto-refit" in msg
+    ]
+    assert len(refit_warnings) >= 1
+    assert spectrum_env.spectrum.auto_refit.fitted_parameters is None

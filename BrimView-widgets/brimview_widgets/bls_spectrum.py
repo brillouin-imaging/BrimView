@@ -519,17 +519,28 @@ class BlsSpectrumVisualizer(WidgetBase, PyComponent):
             return []
 
         logger.info("Re-fitting curves...")
+        psd_arr = np.asarray(PSD, dtype=float).ravel()
+        freq_arr = np.asarray(frequency, dtype=float).ravel()
+        valid = np.isfinite(psd_arr) & np.isfinite(freq_arr)
+        valid_PSD = psd_arr[valid]
+        valid_frequency = freq_arr[valid]
+
         has_analysis = self.value.analysis is not None
         if has_analysis:
             n_peaks = len(self.value.analysis.list_existing_peak_types())
             guess = None
         else:
             # No saved fit to start from: estimate the starting values from the spectrum
-            n_peaks, guess = self._initial_guess(PSD, frequency)
+            n_peaks, guess = self._initial_guess(valid_PSD, valid_frequency)
         # Creating the multipeak model function
         multi_peak_model = MultiPeakModel(
             base_model=self.auto_refit.model, n_peaks=n_peaks
         )
+        if valid_frequency.size < multi_peak_model.n_args:
+            raise ValueError(
+                f"Not enough finite points ({valid_frequency.size}) to fit "
+                f"{multi_peak_model.n_args} parameters"
+            )
 
         # Retrieving paramters from saved fit
         previous_fits = {}
@@ -602,8 +613,8 @@ class BlsSpectrumVisualizer(WidgetBase, PyComponent):
 
             popt, pcov = scipy.optimize.curve_fit(
                 multi_peak_model.function_flat,
-                frequency,
-                PSD,
+                valid_frequency,
+                valid_PSD,
                 p0=p0,
                 bounds=(lower_bounds, upper_bounds),
             )
@@ -741,7 +752,12 @@ class BlsSpectrumVisualizer(WidgetBase, PyComponent):
             and self.bls_spectrum_in_image[0] is not None
         ):
             (PSD, frequency, PSD_units, frequency_units) = self.bls_spectrum_in_image
-            x_range = np.arange(np.nanmin(frequency), np.nanmax(frequency), 0.1)
+            finite_freq = np.asarray(frequency, dtype=float)
+            finite_freq = finite_freq[np.isfinite(finite_freq)]
+            if finite_freq.size >= 2 and finite_freq.min() < finite_freq.max():
+                x_range = np.arange(finite_freq.min(), finite_freq.max(), 0.1)
+            else:
+                x_range = np.array([], dtype=float)
 
             # Try catch clauses, so that an error in one curve doesn't
             # block the others to be displayed
