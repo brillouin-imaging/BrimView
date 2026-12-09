@@ -245,7 +245,9 @@ class BlsProcessingModels(Enum):
 
         return params
 
-    def func_with_bls_args(self, x, shift, width, amplitude, offset):
+    def func_with_bls_args(self, x, shift, width, amplitude, offset=0):
+        if offset is None:
+            offset = 0
         match self:
             case BlsProcessingModels.Lorentzian:
                 return CurveFitModel.lorentzian(

@@ -32,6 +32,16 @@ from bokeh.models.widgets.tables import HTMLTemplateFormatter
 RAW_POINTS_COLORS = {False: "black", True: "lightgrey"}
 
 
+def _is_missing_value(value) -> bool:
+    """Return True if a scalar quantity value is missing (None or NaN/NA)."""
+    if value is None:
+        return True
+    try:
+        return bool(pd.isna(value))
+    except (TypeError, ValueError):
+        return False
+
+
 def _convert_numpy(obj):
     """
     Utility function to convert a Dict with numpy object into a Dict with "pure" python object.
@@ -396,11 +406,17 @@ class BlsSpectrumVisualizer(WidgetBase, PyComponent):
         Look up width/shift/amplitude/offset for a single peak from the
         `results_at_point` quantities dict (as produced by
         `get_spectrum_and_all_quantities_in_image`), using `default` for any
-        quantity that's missing at that point.
+        quantity that's missing at that point — except `offset`, which is
+        optional in BRIM analysis results and assumed to be 0 when missing.
 
         Shared by `_compute_fitted_curves` (saved fit) and `auto_refit_and_plot`
         (auto re-fit), which both need the same four values per peak.
         """
+        offset = safe_get(
+            qts, bls.Data.AnalysisResults.Quantity.Offset.name, peak.name, default=0
+        )
+        if _is_missing_value(offset):
+            offset = 0
         return {
             "width": safe_get(
                 qts, bls.Data.AnalysisResults.Quantity.Width.name, peak.name, default=default
@@ -411,9 +427,7 @@ class BlsSpectrumVisualizer(WidgetBase, PyComponent):
             "amplitude": safe_get(
                 qts, bls.Data.AnalysisResults.Quantity.Amplitude.name, peak.name, default=default
             ),
-            "offset": safe_get(
-                qts, bls.Data.AnalysisResults.Quantity.Offset.name, peak.name, default=default
-            ),
+            "offset": offset,
         }
 
     @catch_and_notify(prefix="<b>Compute fitted curves: </b>")
@@ -439,10 +453,10 @@ class BlsSpectrumVisualizer(WidgetBase, PyComponent):
             for parameter, value in quantities.items():
                 df_rows.append({"Peak": peak.name, "Parameter": parameter, "Value": value})
 
-            if width is None or shift is None or amplitude is None or offset is None:
+            if width is None or shift is None or amplitude is None:
                 pn.state.notifications.warning(
                     f"Skipping peak {peak.name} due to missing parameters: "
-                    f"width={width}, shift={shift}, amplitude={amplitude}, offset={offset}"
+                    f"width={width}, shift={shift}, amplitude={amplitude}"
                 )
                 continue
             try:

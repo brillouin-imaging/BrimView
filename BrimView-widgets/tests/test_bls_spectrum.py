@@ -1,0 +1,273 @@
+import brimfile as bls
+import holoviews as hv
+import numpy as np
+import pandas as pd
+import panel as pn
+import pytest
+
+import brimview_widgets.bls_data_visualizer as visualizer_module
+from brimview_widgets.bls_data_visualizer import BlsDataVisualizer
+from brimview_widgets.bls_file_input import BlsFileInput
+from brimview_widgets.bls_spectrum import BlsSpectrumVisualizer
+from brimview_widgets.models import BlsProcessingModels, CurveFitModel
+
+FREQ = np.linspace(-10, 10, 128)
+PIXEL_SIZE_UM = (1.0, 2.0, 3.0)
+
+
+def _make_brim_file(
+    path,
+    *,
+    shape=(1, 3, 4),
+    anti_stokes_offset="omit",
+    stokes_offset="omit",
+    include_amplitude=True,
+    fit_model=bls.Data.AnalysisResults.FitModel.Lorentzian,
+):
+    z, y, x = np.meshgrid(*(range(n) for n in shape), indexing="ij")
+    shift = 5.0 + 0.1 * y + 0.05 * x
+    width = np.full(shape, 0.6)
+    amplitude = (400.0 + 20.0 * y + 10.0 * x + 0.0 * z).astype(float)
+
+    as_offset_val = 0.0 if anti_stokes_offset == "omit" else np.nan_to_num(anti_stokes_offset, nan=0.0)
+    s_offset_val = 0.0 if stokes_offset == "omit" else np.nan_to_num(stokes_offset, nan=0.0)
+
+    psd = (
+        CurveFitModel.lorentzian(FREQ, as_offset_val, amplitude[..., None], shift[..., None], width[..., None])
+        + CurveFitModel.lorentzian(FREQ, s_offset_val, amplitude[..., None], -shift[..., None], width[..., None])
+    )
+
+    def make_peak(sign, offset_spec):
+        peak = dict(
+            shift=sign * shift,
+            shift_units="GHz",
+            width=width,
+            width_units="GHz",
+        )
+        if include_amplitude:
+            peak["amplitude"] = amplitude
+            peak["amplitude_units"] = "a.u."
+        if offset_spec != "omit":
+            peak["offset"] = np.full(shape, offset_spec, dtype=float)
+            peak["offset_units"] = "a.u."
+        return peak
+
+    f = bls.File.create(str(path))
+    data = f.create_data_group(psd, FREQ, PIXEL_SIZE_UM, name="Data1")
+    data.create_analysis_results_group(
+        make_peak(1, anti_stokes_offset),
+        make_peak(-1, stokes_offset),
+        name="Fit1",
+        fit_model=fit_model,
+    )
+    f.close()
+    return shift, width, amplitude
+
+
+@pytest.fixture
+def spectrum_env(monkeypatch):
+    hv.extension("bokeh")
+    pn.extension(notifications=True)
+    monkeypatch.setattr(visualizer_module, "_defer_param_update", lambda fn: fn())
+
+    shown = []
+
+    class Capture:
+        def __getattr__(self, kind):
+            return lambda message, *args, **kwargs: shown.append((kind, message))
+
+    monkeypatch.setattr(
+        type(pn.state), "notifications", property(lambda self: Capture())
+    )
+
+    file_input = BlsFileInput()
+    file_input.__panel__()
+    visualizer = BlsDataVisualizer(file_input)
+    visualizer.__panel__()
+    spectrum = BlsSpectrumVisualizer(visualizer, dark_theme=False)
+    spectrum.__panel__()
+
+    class Env:
+        notifications = shown
+
+        @staticmethod
+        def load(path):
+            file_input.external_file_update(bls.File(str(path), mode="r"))
+
+        @staticmethod
+        def click(z=0, y=0, x=0):
+            visualizer.img_axis_3_slice = z
+            visualizer._update_click_param(
+                x=x * PIXEL_SIZE_UM[2], y=y * PIXEL_SIZE_UM[1]
+            )
+
+        @staticmethod
+        def problems():
+            return [n for n in shown if n[0] in ("warning", "error")]
+
+    Env.file_input = file_input
+    Env.visualizer = visualizer
+    Env.spectrum = spectrum
+    return Env
+
+
+def test_saved_fit_assumes_zero_when_offset_dataset_is_missing(spectrum_env, tmp_path):
+    path = tmp_path / "no_offset.brim.zip"
+    shift, width, amplitude = _make_brim_file(
+        path, anti_stokes_offset="omit", stokes_offset="omit"
+    )
+
+    spectrum_env.load(path)
+    spectrum_env.click(z=0, y=1, x=2)
+    overlay = spectrum_env.spectrum.plot_spectrum()
+
+    # Acquired points + AntiStokes curve + Stokes curve
+    assert len(overlay) == 3
+    assert spectrum_env.problems() == []
+    hv.renderer("bokeh").get_plot(overlay)
+
+    curves = {el.label: el for el in overlay if isinstance(el, hv.Curve)}
+    as_curve = curves["Fitted Lorentzian (AntiStokes)"]
+    s_curve = curves["Fitted Lorentzian (Stokes)"]
+
+    x_vals = as_curve.dimension_values(0)
+    expected_as = CurveFitModel.lorentzian(
+        x_vals, 0.0, amplitude[0, 1, 2], shift[0, 1, 2], width[0, 1, 2]
+    )
+    expected_s = CurveFitModel.lorentzian(
+        x_vals, 0.0, amplitude[0, 1, 2], -shift[0, 1, 2], width[0, 1, 2]
+    )
+    np.testing.assert_allclose(as_curve.dimension_values(1), expected_as)
+    np.testing.assert_allclose(s_curve.dimension_values(1), expected_s)
+
+    # Saved-fit table shows 0 (not NaN) for offset
+    table_df = spectrum_env.spectrum.saved_fit.fitted_parameters.set_index(
+        ["Peak", "Parameter"]
+    )
+    assert table_df.loc[("AntiStokes", "offset"), "Value"] == 0
+    assert table_df.loc[("Stokes", "offset"), "Value"] == 0
+
+    # CSV export also includes the fitted curves with offset=0
+    csv_df = pd.read_csv(spectrum_env.spectrum.csv_export(), comment="#")
+    assert set(["Frequency", "PSD", "AntiStokes", "Stokes"]).issubset(csv_df.columns)
+    np.testing.assert_allclose(
+        csv_df["AntiStokes"].to_numpy(),
+        CurveFitModel.lorentzian(
+            FREQ, 0.0, amplitude[0, 1, 2], shift[0, 1, 2], width[0, 1, 2]
+        ),
+    )
+
+
+def test_saved_fit_per_peak_offset_mixes_present_and_missing(spectrum_env, tmp_path):
+    path = tmp_path / "mixed_offset.brim.zip"
+    shift, width, amplitude = _make_brim_file(
+        path, anti_stokes_offset=25.0, stokes_offset="omit"
+    )
+
+    spectrum_env.load(path)
+    spectrum_env.click(z=0, y=2, x=1)
+    overlay = spectrum_env.spectrum.plot_spectrum()
+
+    assert len(overlay) == 3
+    assert spectrum_env.problems() == []
+
+    curves = {el.label: el for el in overlay if isinstance(el, hv.Curve)}
+    as_curve = curves["Fitted Lorentzian (AntiStokes)"]
+    s_curve = curves["Fitted Lorentzian (Stokes)"]
+
+    x_vals = as_curve.dimension_values(0)
+    np.testing.assert_allclose(
+        as_curve.dimension_values(1),
+        CurveFitModel.lorentzian(
+            x_vals, 25.0, amplitude[0, 2, 1], shift[0, 2, 1], width[0, 2, 1]
+        ),
+    )
+    np.testing.assert_allclose(
+        s_curve.dimension_values(1),
+        CurveFitModel.lorentzian(
+            x_vals, 0.0, amplitude[0, 2, 1], -shift[0, 2, 1], width[0, 2, 1]
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    "missing_offset",
+    [None, np.nan, float("nan"), np.float32("nan"), np.float64("nan"), pd.NA],
+)
+def test_saved_fit_and_auto_refit_assume_zero_for_none_or_nan_offset(
+    spectrum_env, tmp_path, missing_offset
+):
+    path = tmp_path / "nan_offset.brim.zip"
+    shift, width, amplitude = _make_brim_file(
+        path, anti_stokes_offset=np.nan, stokes_offset=-7.5
+    )
+
+    spectrum_env.load(path)
+    spectrum_env.click(z=0, y=1, x=1)
+
+    # Override the AntiStokes offset item with the exact missing representation under test
+    spectrum_env.spectrum.results_at_point = {
+        **spectrum_env.spectrum.results_at_point,
+        "Offset": {
+            **spectrum_env.spectrum.results_at_point["Offset"],
+            "AntiStokes": bls.Metadata.Item(missing_offset, "a.u."),
+        },
+    }
+
+    spectrum_env.spectrum.auto_refit._process_switch.value = True
+    overlay = spectrum_env.spectrum.plot_spectrum()
+
+    # Acquired points + 2 saved-fit curves + 1 auto-refit curve
+    assert len(overlay) == 4
+    assert spectrum_env.problems() == []
+
+    curves = {el.label: el for el in overlay if isinstance(el, hv.Curve)}
+    as_curve = curves["Fitted Lorentzian (AntiStokes)"]
+    s_curve = curves["Fitted Lorentzian (Stokes)"]
+    x_vals = as_curve.dimension_values(0)
+
+    np.testing.assert_allclose(
+        as_curve.dimension_values(1),
+        CurveFitModel.lorentzian(
+            x_vals, 0.0, amplitude[0, 1, 1], shift[0, 1, 1], width[0, 1, 1]
+        ),
+    )
+    np.testing.assert_allclose(
+        s_curve.dimension_values(1),
+        CurveFitModel.lorentzian(
+            x_vals, -7.5, amplitude[0, 1, 1], -shift[0, 1, 1], width[0, 1, 1]
+        ),
+    )
+
+
+def test_saved_fit_still_warns_and_skips_when_required_parameter_missing(
+    spectrum_env, tmp_path
+):
+    path = tmp_path / "no_amplitude.brim.zip"
+    _make_brim_file(path, include_amplitude=False)
+
+    spectrum_env.load(path)
+    spectrum_env.click(z=0, y=1, x=1)
+    overlay = spectrum_env.spectrum.plot_spectrum()
+
+    # Only acquired points are plotted when amplitude is missing
+    assert len(overlay) == 1
+    warnings = [n for n in spectrum_env.notifications if n[0] == "warning"]
+    assert len(warnings) >= 2
+    assert all("Skipping peak" in msg for _, msg in warnings)
+
+
+def test_func_with_bls_args_defaults_offset_to_zero():
+    x = np.linspace(1.0, 10.0, 20)
+    for model in (
+        BlsProcessingModels.Lorentzian,
+        BlsProcessingModels.Gaussian,
+        BlsProcessingModels.DHO,
+    ):
+        expected = model.func_with_bls_args(x, 5.0, 0.6, 100.0, 0.0)
+        np.testing.assert_allclose(
+            model.func_with_bls_args(x, 5.0, 0.6, 100.0), expected
+        )
+        np.testing.assert_allclose(
+            model.func_with_bls_args(x, 5.0, 0.6, 100.0, None), expected
+        )
