@@ -36,7 +36,7 @@ dependencies = [
   "panel>=1.11.2,<1.12",
   "xarray",
   "pandas", 
-  "brimfile[export-tiff]>=1.7.6"
+  "brimfile[export-tiff]>=1.7.7"
 ]
 
 [project.optional-dependencies]

@@ -1,6 +1,4 @@
 import ast
-import base64
-import hashlib
 import io
 import re
 import runpy
@@ -15,7 +13,7 @@ from brimview_widgets.widgets import BrimViewPage
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BUILD_WEBAPP = runpy.run_path(str(REPO_ROOT / "src" / "build_webapp.py"))
-build_stub_wheel = BUILD_WEBAPP["build_stub_wheel"]
+PYODIDE_REQUIREMENTS = BUILD_WEBAPP["PYODIDE_REQUIREMENTS"]
 _wheel_requirement = BUILD_WEBAPP["_wheel_requirement"]
 
 
@@ -30,34 +28,13 @@ def _extract_jspi_template() -> str:
     raise AssertionError("PYODIDE_JSPI_TEMPLATE not found in src/index.py")
 
 
-def test_build_stub_wheel_creates_valid_pep427_wheel(tmp_path):
-    wheel = build_stub_wheel("zarr", "3.1.2", tmp_path)
-    assert wheel.name == "zarr-3.1.2-py3-none-any.whl"
-
-    with zipfile.ZipFile(wheel) as zf:
-        names = set(zf.namelist())
-        assert names == {
-            "zarr-3.1.2.dist-info/METADATA",
-            "zarr-3.1.2.dist-info/WHEEL",
-            "zarr-3.1.2.dist-info/RECORD",
-        }
-        metadata = zf.read("zarr-3.1.2.dist-info/METADATA").decode("utf-8")
-        assert "Name: zarr\n" in metadata
-        assert "Version: 3.1.2\n" in metadata
-        assert "Requires-Dist:" not in metadata
-
-        record_lines = zf.read("zarr-3.1.2.dist-info/RECORD").decode("utf-8").splitlines()
-        record = {line.split(",")[0]: line.split(",")[1:] for line in record_lines}
-        for arc in ("zarr-3.1.2.dist-info/METADATA", "zarr-3.1.2.dist-info/WHEEL"):
-            raw = zf.read(arc)
-            expected_hash = "sha256=" + base64.urlsafe_b64encode(hashlib.sha256(raw).digest()).rstrip(b"=").decode("ascii")
-            assert record[arc] == [expected_hash, str(len(raw))]
-        assert record["zarr-3.1.2.dist-info/RECORD"] == ["", ""]
-
-
 def test_panel_convert_packs_local_wheels_in_both_install_attempts(tmp_path):
-    zarr_stub = build_stub_wheel("zarr", "3.1.2", tmp_path)
-    brim_stub = build_stub_wheel("brimfile", "1.7.6", tmp_path)
+    brim_wheel = tmp_path / "brimfile-1.7.7-py3-none-any.whl"
+    widgets_wheel = tmp_path / "brimview_widgets-0.6.0-py3-none-any.whl"
+    for wheel in (brim_wheel, widgets_wheel):
+        with zipfile.ZipFile(wheel, "w") as zf:
+            zf.writestr("WHEEL", "Wheel-Version: 1.0\n")
+
     app_file = tmp_path / "mini_app.py"
     app_file.write_text("import panel as pn\npn.ui.Markdown('hi').servable()\n", encoding="utf-8")
 
@@ -66,7 +43,7 @@ def test_panel_convert_packs_local_wheels_in_both_install_attempts(tmp_path):
     result = convert_app(
         app_file,
         dest_path=out_dir,
-        requirements=[_wheel_requirement(zarr_stub), _wheel_requirement(brim_stub), "numpy"],
+        requirements=[_wheel_requirement(brim_wheel), _wheel_requirement(widgets_wheel), "numpy"],
         runtime="pyodide-worker",
         prerender=False,
         compiled=True,
@@ -76,8 +53,8 @@ def test_panel_convert_packs_local_wheels_in_both_install_attempts(tmp_path):
 
     with zipfile.ZipFile(out_dir / "mini_app.resources.zip") as zf:
         assert set(zf.namelist()) == {
-            "packed_wheels/zarr-3.1.2-py3-none-any.whl",
-            "packed_wheels/brimfile-1.7.6-py3-none-any.whl",
+            "packed_wheels/brimfile-1.7.7-py3-none-any.whl",
+            "packed_wheels/brimview_widgets-0.6.0-py3-none-any.whl",
         }
 
     worker = (out_dir / "mini_app.js").read_text(encoding="utf-8")
@@ -85,8 +62,8 @@ def test_panel_convert_packs_local_wheels_in_both_install_attempts(tmp_path):
     assert len(installs) == 2
     for install in installs:
         reqs = ast.literal_eval(install)
-        assert "emfs:packed_wheels/zarr-3.1.2-py3-none-any.whl" in reqs
-        assert "emfs:packed_wheels/brimfile-1.7.6-py3-none-any.whl" in reqs
+        assert "emfs:packed_wheels/brimfile-1.7.7-py3-none-any.whl" in reqs
+        assert "emfs:packed_wheels/brimview_widgets-0.6.0-py3-none-any.whl" in reqs
         assert "numpy" in reqs
 
 
@@ -126,14 +103,13 @@ def test_prerender_with_pyodide_ui_flag_renders_pyodide_widgets(tmp_path, monkey
     monkeypatch.setenv("BRIMVIEW_PYODIDE_PRERENDER", "1")
     monkeypatch.chdir(REPO_ROOT)
 
-    zarr_stub = build_stub_wheel("zarr", "3.1.2", tmp_path)
     out_dir = tmp_path / "out"
     out_dir.mkdir()
 
     result = convert_app(
         REPO_ROOT / "src" / "index.py",
         dest_path=out_dir,
-        requirements=[_wheel_requirement(zarr_stub)],
+        requirements=PYODIDE_REQUIREMENTS,
         runtime="pyodide-worker",
         prerender=True,
         compiled=True,
