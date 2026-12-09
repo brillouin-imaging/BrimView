@@ -17,11 +17,17 @@ jobs:
           cache: pip
           cache-dependency-path: BrimView-widgets/pyproject.toml
 
+      # zarr_file.js is gitignored and pulled from brimfile at build time (see build_webapp.py,
+      # Dockerfile, bundled_app.yml); fetch it here too so the bundled-asset tests can find it.
+      - name: Fetch zarr_file.js from brimfile
+        run: |
+          python -c "import urllib.request; urllib.request.urlretrieve('https://raw.githubusercontent.com/brillouin-imaging/brimfile/main/src/js/zarr_file.js', 'BrimView-widgets/brimview_widgets/zarr_file.js')"
+
       - name: Install dependencies
         working-directory: BrimView-widgets
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[processing,statistics,remote-store]" pytest
+          pip install -e ".[processing,statistics,remote-store]" pytest hatchling
 
       - name: Run tests
         working-directory: BrimView-widgets

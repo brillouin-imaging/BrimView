@@ -5,6 +5,11 @@ build-backend = "hatchling.build"
 [tool.hatch.version]
 path = "brimview_widgets/__init__.py"
 
+# zarr_file.js is gitignored (pulled from brimfile at build time), and hatchling excludes
+# VCS-ignored files by default; mark it as an artifact so it still ships in the wheel/sdist.
+[tool.hatch.build]
+artifacts = ["brimview_widgets/zarr_file.js"]
+
 
 [project]
 name = "brimview_widgets"
