@@ -1,7 +1,10 @@
-import panel as pn
+import html
 import inspect
+import re
 from functools import wraps
 import weakref
+
+import panel as pn
 
 import numpy as np
 
@@ -80,6 +83,19 @@ def only_on_change(*param_names):
         return wrapper
     return decorator
 
+def _notify_exception(e: Exception, prefix: str, notification_type: str, duration: int, func_name: str) -> None:
+    notifications = pn.state.notifications
+    err_text = str(e)
+    # `panel.ui.notifications.NotificationArea` renders plain React text nodes (already escaped),
+    # whereas classic Panel's `Notyf` notification area interprets messages as HTML.
+    if notifications is not None and not isinstance(notifications, pn.ui.notifications.NotificationArea):
+        err_text = html.escape(err_text)
+    msg = f"{prefix}{type(e).__name__}: {err_text}"
+    if notifications is not None:
+        getattr(notifications, notification_type)(msg, duration=duration)
+    logger.exception(f"Error in {func_name}: {prefix}{type(e).__name__}: {e}")
+
+
 def catch_and_notify(duration=4000, notification_type="error", prefix=""):
     """
     Decorator to catch exceptions and show a Panel toast notification.
@@ -96,9 +112,7 @@ def catch_and_notify(duration=4000, notification_type="error", prefix=""):
                 try:
                     return await func(*args, **kwargs)
                 except Exception as e:
-                    msg = f"{prefix}{type(e).__name__}: {str(e)}"
-                    getattr(pn.state.notifications, notification_type)(msg, duration=duration)
-                    logger.exception(f"Error in {func.__name__}: {msg}")
+                    _notify_exception(e, prefix, notification_type, duration, func.__name__)
                     return None
             return async_wrapper
         else:
@@ -107,9 +121,7 @@ def catch_and_notify(duration=4000, notification_type="error", prefix=""):
                 try:
                     return func(*args, **kwargs)
                 except Exception as e:
-                    msg = f"{prefix}{type(e).__name__}: {str(e)}"
-                    getattr(pn.state.notifications, notification_type)(msg, duration=duration)
-                    logger.exception(f"Error in {func.__name__}: {msg}")
+                    _notify_exception(e, prefix, notification_type, duration, func.__name__)
                     return None
             return sync_wrapper
     return decorator
@@ -184,3 +196,15 @@ def loading_spinner(self):
             self.spinner.value = False
             self.spinner.label = "Idle"
             self.spinner.visible = True
+
+
+def sanitize_filename(filename: str, default: str = "export") -> str:
+    """
+    Return a safe single-component filename with path separators, control characters,
+    and parent-directory traversal sequences removed.
+    """
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]+', "_", str(filename))
+    cleaned = re.sub(r"\.{2,}", "_", cleaned)
+    cleaned = re.sub(r"_+", "_", cleaned)
+    cleaned = cleaned.strip(" ._")
+    return cleaned or default

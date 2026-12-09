@@ -87,13 +87,14 @@ class TinkerFileSelector(PathSelectorMixin, pn.viewable.Viewer):
         self.file_dialog.open = False
         self._after_path_select(paths[0])
 
-    def set_update_function(self, func):
+    def set_update_function(self, func, s3_func=None):
         """
         Set the function to be called when a file is selected.
         This function should accept a single argument, which is the path to the selected file.
+        ``s3_func`` (optional) sets a separate handler for remote S3 URLs.
         """
         super().set_update_function(func)
-        self.s3FileSelector.set_update_function(func)
+        self.s3FileSelector.set_update_function(func if s3_func is None else s3_func)
 
     def __panel__(self):
         if not _running_from_docker:

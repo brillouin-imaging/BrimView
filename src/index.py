@@ -48,6 +48,8 @@ def parse_query_params(file_widget: "brimview_widgets.TinkerFileSelector"):
     Read the query parameters of the URL and takes the appropriate actions.
     Important: this function should be called only after all the widgets are loaded
     """
+    if pn.state.location is None:
+        return
     query_params = pn.state.location.query_params
     if 'S3_loc' in query_params and not use_pyodide_ui:
         # TODO make it work also in Pyodide
@@ -217,13 +219,16 @@ def build_ui():
         FileSelector = brimview_widgets.BlsFileInput()
         file_widget.set_update_function(
             lambda file_path: FileSelector.external_file_update(
-                bls.File(file_path, mode="a")
-            )
+                bls.File(file_path, mode=FileSelector._file_open_mode())
+            ),
+            s3_func=lambda file_path: FileSelector.external_file_update(
+                bls.File(file_path, mode="r")
+            ),
         )
         sampledata_selector = brimview_widgets.SampledataLoader()
         sampledata_selector.set_update_function(
             lambda file_path: FileSelector.external_file_update(
-                bls.File(file_path, mode="a")
+                bls.File(file_path, mode="r")
             )
         )
 

@@ -34,6 +34,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
+          python -c "import urllib.request; urllib.request.urlretrieve('https://raw.githubusercontent.com/brillouin-imaging/brimfile/main/src/js/zarr_file.js', 'BrimView-widgets/brimview_widgets/zarr_file.js')"
           pip install pyinstaller
           pip install "./BrimView-widgets[processing, remote-store]"
           pip install pywebview
@@ -76,11 +77,13 @@ jobs:
       - name: Resolve release tag
         id: release_tag
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          MANUAL_TAG: ${{ github.event.inputs.release_tag }}
         run: |
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            manual_tag="${{ github.event.inputs.release_tag }}"
-            if [[ -n "$manual_tag" ]]; then
-              resolved_tag="$manual_tag"
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            if [[ -n "$MANUAL_TAG" ]]; then
+              resolved_tag="$MANUAL_TAG"
             else
               # Pick the highest version-like tag (e.g. v1.10.0 > v1.9.9).
               resolved_tag="$(git tag --sort=-v:refname | head -n 1)"
@@ -91,6 +94,10 @@ jobs:
             fi
           else
             resolved_tag="${GITHUB_REF_NAME}"
+          fi
+          if [[ ! "$resolved_tag" =~ ^[A-Za-z0-9._+-]+$ ]]; then
+            echo "Invalid release tag format: $resolved_tag" >&2
+            exit 1
           fi
           echo "tag=$resolved_tag" >> "$GITHUB_OUTPUT"
 

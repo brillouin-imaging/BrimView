@@ -21,7 +21,6 @@ RAM, and avoids touching Panel's generated HTML/worker scripts):
 Nothing is exchanged through a shared Bokeh property and no module-level global carries the
 loaded file around: the result of each step is simply the argument of the next one.
 """
-import json
 import uuid
 import weakref
 from pathlib import Path
@@ -34,12 +33,31 @@ from .environment import running_from_pyodide
 from .utils import catch_and_notify
 from .widgets import CustomPMuiCard, PathSelectorMixin
 
-_ZARR_FILE_JS_URL = (
-    "https://cdn.jsdelivr.net/gh/brillouin-imaging/brimfile@main/src/js/zarr_file.js"
-)
+_ZARR_FILE_JS_PATH = Path(__file__).with_name("zarr_file.js")
 _CHANNEL_PREFIX = "brimview-file-picker-"
 
 _init_zarr_file = None
+
+# Import the bundled `zarr_file.js`: prefer `./zarr_file.js` co-located with the Pyodide worker
+# script (same-origin `'self'`, friendly to strict CSPs without `blob:`), and fall back to a Blob
+# module constructed from the `zarr_file.js` packaged inside the `brimview_widgets` wheel.
+_LOAD_ZARR_FILE_JS = """
+async (bundledSource) => {
+    try {
+        const siblingUrl = new URL("./zarr_file.js", self.location.href).href;
+        return await import(siblingUrl);
+    } catch (_err) {
+        const blobUrl = URL.createObjectURL(
+            new Blob([bundledSource], { type: "text/javascript" })
+        );
+        try {
+            return await import(blobUrl);
+        } finally {
+            URL.revokeObjectURL(blobUrl);
+        }
+    }
+}
+"""
 
 # JS factory executed inside the Pyodide worker to bridge a per-instance BroadcastChannel
 # into a Python PyProxy using `callPromising` (required by JSPI / `pyodide.ffi.run_sync`).
@@ -72,7 +90,7 @@ _ATTACH_CHANNEL_JS = """
 
 def _get_init_zarr_file():
     """
-    Lazily dynamically-import ``init_file`` from brimfile's ``zarr_file.js`` inside the Pyodide
+    Lazily dynamically-import ``init_file`` from the bundled ``zarr_file.js`` inside the Pyodide
     worker and cache it for subsequent loads.
     """
     global _init_zarr_file
@@ -80,9 +98,9 @@ def _get_init_zarr_file():
         import pyodide.code
         import pyodide.ffi
 
-        module = pyodide.ffi.run_sync(
-            pyodide.code.run_js(f"import({json.dumps(_ZARR_FILE_JS_URL)})")
-        )
+        bundled_source = _ZARR_FILE_JS_PATH.read_text(encoding="utf-8")
+        load_module = pyodide.code.run_js(_LOAD_ZARR_FILE_JS)
+        module = pyodide.ffi.run_sync(load_module(bundled_source))
         _init_zarr_file = module.init_file
     return _init_zarr_file
 

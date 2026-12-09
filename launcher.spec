@@ -7,6 +7,7 @@ datas = [
     ]
 datas += copy_metadata('pandas')
 datas += collect_data_files('panel_material_ui')
+datas += collect_data_files('brimview_widgets')
 
 
 a = Analysis(

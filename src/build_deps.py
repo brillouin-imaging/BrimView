@@ -50,6 +50,12 @@ def build_package(path: Path):
 
 def main():
     PYODIDE_DIR.mkdir(exist_ok=True)
+    brimfile_zarr_js = ROOT / "../brimfile/src/js/zarr_file.js"
+    if brimfile_zarr_js.is_file():
+        widgets_zarr_js = ROOT / "BrimView-widgets/brimview_widgets/zarr_file.js"
+        shutil.copy2(brimfile_zarr_js, widgets_zarr_js)
+        shutil.copy2(brimfile_zarr_js, PYODIDE_DIR / "zarr_file.js")
+        print(f"[INFO] Synced zarr_file.js from {brimfile_zarr_js}")
     for dep in DEPENDENCIES:
         print(f"=== {dep} ===")
         build_package(dep)

@@ -3,7 +3,6 @@ import panel_material_ui as pmui
 import param
 import brimfile as bls
 
-import tempfile
 import os
 
 from panel.widgets.base import WidgetBase
@@ -20,9 +19,6 @@ class BlsFileInput(WidgetBase, PyComponent):
     Class to read brim files and select data groups.
     """
 
-    # this isn't a proper FileSelector, because we use a FileDropper widget
-    local_file = param.FileSelector(precedence=-1)
-    debug = param.Boolean(default=False, label="Debug Mode")
     write_allowed = param.Boolean(default=False, label="Allowed to write to file")
 
     data_group = param.Selector(default=None, objects=[], label="Select data group")
@@ -148,62 +144,12 @@ class BlsFileInput(WidgetBase, PyComponent):
 
         logger.info(f"New BLS file created: {self.bls_file}")
 
-    @param.depends("local_file", watch=True)
-    @catch_and_notify(prefix="<b>Open file: </b>")
-    def _process_fileDropper(self):
-        if self.local_file is None:
-            return
-
-        for key, value in self.local_file.items():
-            filename = key
-            file_bytes = value
-        # Create the full path in the system's temp directory
-        tmp_dir = tempfile.gettempdir()
-        file_path = os.path.join(tmp_dir, filename)
-        # Save the uploaded file content to the temporary file
-        with open(file_path, "wb") as f:
-            f.write(file_bytes)
-
-        # Now load the file using your custom BLS loader
-        self.bls_file = bls.File(file_path, mode=self._file_open_mode())
-        logger.info(f"Loaded file: {file_path}")
-
     def _file_open_mode(self):
         if self.write_allowed:
             mode = "a"
         else:
             mode = "r"
         return mode
-
-    @param.depends("debug", watch=True)
-    @catch_and_notify(prefix="<b>Open file: </b>")
-    def _load_file(self):
-        logger.info("Loading file")
-        if self.debug:
-            logger.info("Debug mode is on")
-            # Load the example HDF5 file
-            self.bls_file = bls.File(
-                "./bls_examples/test.bls.zip", mode=self._file_open_mode()
-            )
-        else:
-            if self.local_file is None:
-                logger.info("No file loaded")
-                self.bls_file = None
-                return
-
-            filename = None
-            for key, value in self.local_file.items():
-                filename = key
-                # file_bytes = value
-
-            if filename is None:
-                logger.info("No file is currently loaded")
-                self.bls_file = None
-                return
-
-            tmp_dir = tempfile.gettempdir()
-            file_path = os.path.join(tmp_dir, filename)
-            self.bls_file = bls.File(file_path, mode=self._file_open_mode())
 
     @param.depends("bls_file", watch=True)
     def _parse_file(self):

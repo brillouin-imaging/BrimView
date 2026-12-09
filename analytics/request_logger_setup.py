@@ -283,8 +283,8 @@ def _init_prometheus() -> None:
         start_http_server(METRICS_PORT)
         _requests_counter = Counter(
             "brimview_requests_total",
-            "Total requests, by approximate visitor location",
-            ["country", "city"],
+            "Total requests, by approximate visitor country",
+            ["country"],
         )
         log.info("Prometheus metrics exposed on :%d/metrics", METRICS_PORT)
     except Exception as exc:
@@ -292,11 +292,18 @@ def _init_prometheus() -> None:
         log.warning("Prometheus metrics disabled (%s)", exc)
 
 
-def _is_private(ip: str) -> bool:
+def _normalize_public_ip(ip: str) -> str | None:
+    """
+    Return the canonical compressed IP string if ``ip`` is a globally routable
+    address with no IPv6 scope ID; otherwise return ``None``.
+    """
     try:
-        return ipaddress.ip_address(ip).is_private
+        addr = ipaddress.ip_address(ip)
     except ValueError:
-        return True
+        return None
+    if getattr(addr, "scope_id", None) is not None or not addr.is_global:
+        return None
+    return addr.compressed
 
 
 class IpWhoisRateLimitError(RuntimeError):
@@ -344,14 +351,15 @@ def _lookup_geo(ip: str) -> dict:
     cached and will simply be retried next time that IP shows up. Returns
     {} for private IPs or failed lookups.
     """
-    if _is_private(ip):
+    normalized_ip = _normalize_public_ip(ip)
+    if normalized_ip is None:
         return {}
     try:
-        return _fetch_ipwhois(ip)
+        return _fetch_ipwhois(normalized_ip)
     except IpWhoisRateLimitError as e:
-        log.warning(f"ipwho.is rate limit exceeded; skipping geo lookup for {ip}. {e}")
+        log.warning(f"ipwho.is rate limit exceeded; skipping geo lookup for {normalized_ip}. {e}")
     except Exception as e:
-        log.warning(f"Failed to lookup geo for {ip}: {e}")
+        log.warning(f"Failed to lookup geo for {normalized_ip}: {e}")
     return {}
 
 
@@ -381,7 +389,6 @@ def _process_queued_request(
     city = ip_lookup_dict.get("city")
 
     country_label = country or "Unknown"
-    city_label = city or "Unknown"
 
     connection_dict = ip_lookup_dict.get("connection") or {}
     organization = connection_dict.get("org")
@@ -389,7 +396,7 @@ def _process_queued_request(
     domain = connection_dict.get("domain")
 
     if _requests_counter is not None:
-        _requests_counter.labels(country=country_label, city=city_label).inc()
+        _requests_counter.labels(country=country_label).inc()
 
     conn = sqlite3.connect(DB_PATH)
     try:

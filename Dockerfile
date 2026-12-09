@@ -20,8 +20,14 @@ COPY pyodide /app/pyodide/
 
 # Install Python deps
 RUN pip install --upgrade pip
-# install the latest version of brimfile from GitHub
+# install the latest version of brimfile from GitHub (or override via --build-arg BRIMFILE_GIT_REF=...)
+# and sync its matching zarr_file.js into BrimView-widgets and /app/pyodide before installing widgets
+ARG BRIMFILE_GIT_REF=main
 RUN git clone --tags https://github.com/brillouin-imaging/brimfile.git /tmp/brimfile \
+  && git -C /tmp/brimfile checkout "${BRIMFILE_GIT_REF}" \
+  && cp /tmp/brimfile/src/js/zarr_file.js /app/BrimView-widgets/brimview_widgets/zarr_file.js \
+  && mkdir -p /app/pyodide \
+  && cp /tmp/brimfile/src/js/zarr_file.js /app/pyodide/zarr_file.js \
   && pip install --no-cache-dir "/tmp/brimfile[export-tiff,remote-store]" \
   && rm -rf /tmp/brimfile
 RUN pip install --no-cache-dir "./BrimView-widgets[processing, remote-store]"

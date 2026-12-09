@@ -13,6 +13,9 @@ REMOTE_DIR = "."  #Default folder is the correct one
 
 
 def upload_files():
+    # TODO(security): ftplib.FTP sends FTP_USER, FTP_PASS, and uploaded bundle files in
+    # unencrypted cleartext. Replace with SFTP (e.g. paramiko / rsync over SSH) or at minimum
+    # ftplib.FTP_TLS with ftp.prot_p() before putting this script back into use.
     try:
         # Connect to FTP server
         ftp = FTP(FTP_HOST)

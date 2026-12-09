@@ -1,5 +1,7 @@
+from functools import partial
 from http.server import SimpleHTTPRequestHandler, HTTPServer
 import mimetypes
+from pathlib import Path
 
 class CORSRequestHandler(SimpleHTTPRequestHandler):
     def end_headers(self):
@@ -12,8 +14,11 @@ class CORSRequestHandler(SimpleHTTPRequestHandler):
 
 if __name__ == '__main__':
     port = 8000
-    server_address = ('', port)
+    pyodide_dir = Path(__file__).resolve().parent.parent / "pyodide"
+    serve_dir = pyodide_dir if pyodide_dir.is_dir() else Path.cwd()
+    server_address = ('127.0.0.1', port)
     mimetypes.add_type('application/javascript', '.js')
-    httpd = HTTPServer(server_address, CORSRequestHandler)
-    print(f"Serving on http://localhost:{port}")
+    handler = partial(CORSRequestHandler, directory=str(serve_dir))
+    httpd = HTTPServer(server_address, handler)
+    print(f"Serving {serve_dir} on http://127.0.0.1:{port}")
     httpd.serve_forever()

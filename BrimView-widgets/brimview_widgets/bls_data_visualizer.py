@@ -6,7 +6,9 @@ import param
 import holoviews as hv
 from holoviews import streams
 
-from .utils import points_in_polygon, loading_spinner
+from pathlib import Path
+
+from .utils import points_in_polygon, loading_spinner, sanitize_filename
 try:
     import scipy
 
@@ -1010,18 +1012,32 @@ class BlsDataVisualizer(WidgetBase, PyComponent):
         automatically download the file when the user clicks on the button.
         """
         import tempfile
-        import os
 
         if self.bls_data is None or self.bls_analysis is None:
             # (the export button is disabled in these cases, see `_update_result_selection_state`)
             logger.error("No data or no analysis results loaded, cannot download tiff")
             return
 
-        # temp fix: filename retuns the full path of the file
-        bls_file_name = os.path.basename(self.bls_file.filename)
-        filename = f"{bls_file_name}_{self.bls_data.get_name()}_{self.bls_analysis.get_name()}_{self.result_peak.name}.ome.tif"
-        tmpdir = tempfile.mkdtemp()
-        file_path = os.path.join(tmpdir, filename)
+        # Extract the basename across POSIX/Windows/URL separators and sanitize every untrusted segment
+        # (custom data/analysis group names inside `.brim` files may otherwise contain `/` or `..`).
+        raw_file_name = str(self.bls_file.filename).rstrip("/\\")
+        bls_file_name = sanitize_filename(
+            raw_file_name.replace("\\", "/").split("/")[-1],
+            default="file",
+        )
+        data_name = sanitize_filename(self.bls_data.get_name(), default="data")
+        analysis_name = sanitize_filename(self.bls_analysis.get_name(), default="analysis")
+        peak_name = sanitize_filename(self.result_peak.name, default="peak")
+        filename = sanitize_filename(
+            f"{bls_file_name}_{data_name}_{analysis_name}_{peak_name}.ome.tif"
+        )
+
+        tmpdir_path = Path(tempfile.mkdtemp()).resolve()
+        file_path_obj = (tmpdir_path / filename).resolve()
+        if not file_path_obj.is_relative_to(tmpdir_path) or file_path_obj == tmpdir_path:
+            raise ValueError(f"Refusing to write outside temporary export directory: {filename!r}")
+        file_path = str(file_path_obj)
+
         logger.info(f"Saving tiff to {file_path}")
         path = self.bls_analysis.save_image_to_OMETiff(
             self.result_quantity, self.result_peak, index=0, filename=file_path

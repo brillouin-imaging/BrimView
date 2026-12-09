@@ -1,6 +1,7 @@
 dist/*
 build/*
 pyodide/*
+zarr_file.js
 my_cache.sqlite
 .env
 .venv
