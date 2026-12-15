@@ -121,5 +121,7 @@ def test_prerender_with_pyodide_ui_flag_renders_pyodide_widgets(tmp_path, monkey
     assert 'window.location.replace("./no_jspi.html")' in html
     assert "BrowserFilePicker" in html
     assert "S3 online data" in html
+    assert "Zarr file information" in html
+    assert "not available in this web application build" not in html
     assert "Open with Write Access" not in html
     assert "TinkerFileSelector" not in html

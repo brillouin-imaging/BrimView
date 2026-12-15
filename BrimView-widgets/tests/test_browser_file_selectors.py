@@ -323,3 +323,56 @@ def test_is_pyodide_ui_respects_prerender_env(monkeypatch):
 
     monkeypatch.setenv("BRIMVIEW_PYODIDE_PRERENDER", "1")
     assert environment.is_pyodide_ui() is True
+
+
+def test_s3_file_selector_input_and_load_triggers_synchronously_when_loaded(monkeypatch):
+    from brimview_widgets.s3file_selector import S3FileSelector
+
+    loaded = []
+    selector = S3FileSelector()
+    selector.set_update_function(loaded.append)
+    monkeypatch.setattr(pn.state, "onload", lambda cb: cb())
+
+    url = "https://livingobjects.ebi.ac.uk/bioimaging-integrator-data/S-BIAD3424/drosophila_LSBM.brim.zarr"
+    selector.input_and_load_s3_file(url)
+
+    assert selector.s3_link.value == url
+    assert loaded == [url]
+
+
+def test_parse_query_params_handles_async_location_in_pyodide(monkeypatch):
+    import ast
+    from pathlib import Path
+    from panel.io.location import Location
+    from panel.util import edit_readonly
+
+    index_path = Path(__file__).resolve().parents[2] / "src" / "index.py"
+    tree = ast.parse(index_path.read_text(encoding="utf-8"))
+    func_node = next(
+        n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "parse_query_params"
+    )
+
+    loc = Location()
+    monkeypatch.setattr(type(pn.state), "location", property(lambda self: loc))
+
+    ns = {"pn": pn, "use_pyodide_ui": True}
+    exec(compile(ast.Module(body=[func_node], type_ignores=[]), "<index.py>", "exec"), ns)
+    parse_query_params = ns["parse_query_params"]
+
+    calls = []
+    fake_widget = types.SimpleNamespace(input_and_load_s3_file=calls.append)
+
+    # Initial call in pyodide-worker has empty search; watcher should wait for location message.
+    parse_query_params(fake_widget)
+    assert calls == []
+
+    # Simulate the worker receiving window.location from the main thread.
+    url = "https://livingobjects.ebi.ac.uk/bioimaging-integrator-data/S-BIAD3424/drosophila_LSBM.brim.zarr"
+    with edit_readonly(loc):
+        loc.param.update({"search": f"?S3_loc={url}"})
+    assert calls == [url]
+
+    # Subsequent search updates must not re-trigger the initial S3_loc load.
+    with edit_readonly(loc):
+        loc.param.update({"search": "?S3_loc=https://example.org/other.brim.zarr"})
+    assert calls == [url]

@@ -43,18 +43,37 @@ def resource_path(relative_path):
         return os_path.join(sys._MEIPASS, relative_path)
     return relative_path  # if not PyInstaller, return the original path
 
-def parse_query_params(file_widget: "brimview_widgets.TinkerFileSelector"):
+def parse_query_params(
+    file_widget: "brimview_widgets.TinkerFileSelector | brimview_widgets.S3FileSelector",
+):
     """
-    Read the query parameters of the URL and takes the appropriate actions.
-    Important: this function should be called only after all the widgets are loaded
+    Read the query parameters of the URL and take the appropriate actions.
+    Important: this function should be called only after all the widgets are loaded.
     """
-    if pn.state.location is None:
+    location = pn.state.location
+    if location is None:
         return
-    query_params = pn.state.location.query_params
-    if 'S3_loc' in query_params and not use_pyodide_ui:
-        # TODO make it work also in Pyodide
-        assert isinstance(file_widget, brimview_widgets.TinkerFileSelector)
-        file_widget.input_and_load_s3_file(query_params['S3_loc'])
+
+    loaded_s3 = False
+    watcher = None
+
+    def _apply_query_params(*_events):
+        nonlocal loaded_s3, watcher
+        if loaded_s3:
+            return
+        query_params = location.query_params
+        if "S3_loc" in query_params:
+            loaded_s3 = True
+            if watcher is not None:
+                location.param.unwatch(watcher)
+                watcher = None
+            file_widget.input_and_load_s3_file(query_params["S3_loc"])
+
+    _apply_query_params()
+    if not loaded_s3 and use_pyodide_ui:
+        # In pyodide-worker, window.location is forwarded from the main thread after
+        # the initial render, updating pn.state.location.search asynchronously.
+        watcher = location.param.watch(_apply_query_params, "search")
 
 
 # Templates can't be dynamically changed, so we need to "pre-allocate"
@@ -193,14 +212,6 @@ def build_ui():
         # Creating the treatment widget
         TreamentWidget = TreamentWidget_webapp
 
-        # In the Pyodide/webapp build, backend Zarr inspection is not available.  
-        zarr_info_widget = pn.ui.Markdown(  
-            "### Advanced file information\n\n"  
-            "Advanced Zarr file inspection is not available in this web "  
-            "application build. This feature requires the Zarr library and "  
-            "a running Python backend server."  
-        )  
-
     else:  # We're in `panel serve` case
 
         # Creating the file input widget
@@ -220,9 +231,11 @@ def build_ui():
         else:
             TreamentWidget = brimview_widgets.BlsDoTreatment(FileSelector)
 
-        # Creating the zarr info widget
-        zarr_info_tab_active = ActiveTabWatcher(main_tabs, index_of_tab_to_watch=ZARR_INFO_TAB_INDEX)  
-        zarr_info_widget = brimview_widgets.BlsZarrInfo(value=FileSelector.param.data, active = zarr_info_tab_active.param.active)
+    # Creating the zarr info widget (available in both desktop/server and Pyodide builds)
+    zarr_info_tab_active = ActiveTabWatcher(main_tabs, index_of_tab_to_watch=ZARR_INFO_TAB_INDEX)
+    zarr_info_widget = brimview_widgets.BlsZarrInfo(
+        value=FileSelector.param.data, active=zarr_info_tab_active.param.active
+    )
     
     analyser_placeholder.append(TreamentWidget)
 
