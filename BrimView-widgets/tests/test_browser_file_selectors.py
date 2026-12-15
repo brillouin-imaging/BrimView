@@ -286,6 +286,130 @@ def test_open_browser_files_unmounts_if_brimfile_open_fails(fake_fs, monkeypatch
     assert [ev[0] for ev in fake_fs.events] == ["mkdirTree", "mount", "unmount", "rmdir"]
 
 
+@pytest.mark.skipif(
+    not hasattr(bls, "_stores"),
+    reason="Requires brimfile with unified Pyodide zarr path handling (brimfile PR #22)",
+)
+def test_open_browser_files_with_real_brimfile_preserves_mounted_paths(tmp_path, monkeypatch):
+    """End-to-end check against real `bls.File` for `.ZIP`, plain folder, and direct-root contents."""
+    import shutil
+    from pathlib import Path
+    import numpy as np
+
+    class RealDiskWorkerFS:
+        """Disk-backed WORKERFS emulator so real `bls.File` opens the mounted POSIX paths."""
+
+        class filesystems:
+            WORKERFS = "WORKERFS_SENTINEL"
+
+        def __init__(self):
+            self.active_mounts: set[str] = set()
+
+        def mkdirTree(self, path: str):
+            Path(path).mkdir(parents=True, exist_ok=True)
+
+        def mount(self, fs_type, opts, mountpoint: str):
+            assert fs_type == self.filesystems.WORKERFS
+            mp = Path(mountpoint)
+            for f in opts.get("files", ()):
+                shutil.copy2(f.disk_path, mp / f.name)
+            for b in opts.get("blobs", ()):
+                dest = mp / b["name"]
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(b["data"].disk_path, dest)
+            self.active_mounts.add(mountpoint)
+
+        def unmount(self, mountpoint: str):
+            self.active_mounts.discard(mountpoint)
+            mp = Path(mountpoint)
+            if mp.exists():
+                for child in list(mp.iterdir()):
+                    if child.is_dir():
+                        shutil.rmtree(child)
+                    else:
+                        child.unlink()
+
+        def rmdir(self, mountpoint: str):
+            Path(mountpoint).rmdir()
+
+    disk_fs = RealDiskWorkerFS()
+    mnt_root = tmp_path / "mnt"
+    monkeypatch.setattr(bfs, "_MOUNT_ROOT", str(mnt_root))
+    monkeypatch.setattr(bfs, "_get_emscripten_fs", lambda: disk_fs)
+    monkeypatch.setattr(bfs, "_to_js_mount_options", lambda opts: opts)
+
+    psd = np.ones((1, 2, 2, 8), dtype=np.float32)
+    freq = np.linspace(5.0, 10.0, 8, dtype=np.float32)
+
+    # Build source fixtures on disk
+    src_dir = tmp_path / "sources"
+    src_dir.mkdir()
+
+    zip_low = src_dir / "sample.brim.zip"
+    f = bls.File.create(str(zip_low), store_type=bls.StoreType.ZIP)
+    f.create_data_group(psd, freq, (1.0, 1.0, 1.0), name="zip_group")
+    f.close()
+    zip_upper = src_dir / "sample.brim.ZIP"
+    zip_low.rename(zip_upper)
+
+    zarr_dir = src_dir / "orig.brim.zarr"
+    f = bls.File.create(str(zarr_dir), store_type=bls.StoreType.ZARR)
+    f.create_data_group(psd, freq, (1.0, 1.0, 1.0), name="folder_group")
+    f.close()
+    plain_dir = src_dir / "plain_folder"
+    zarr_dir.rename(plain_dir)
+
+    # 1. Uppercase .ZIP file
+    zip_handle = types.SimpleNamespace(
+        name="sample.brim.ZIP", webkitRelativePath="", disk_path=zip_upper
+    )
+    bf_zip = bfs.open_browser_files([zip_handle])
+    assert bf_zip.filename.endswith("/sample.brim.ZIP")
+    assert [g["custom_name"] for g in bf_zip.list_data_groups(retrieve_custom_name=True)] == [
+        "zip_group"
+    ]
+    bf_zip.close()
+    assert not disk_fs.active_mounts
+
+    # 2. Folder without `.zarr` suffix
+    folder_handles = [
+        types.SimpleNamespace(
+            name=p.name,
+            webkitRelativePath="",
+            relativePath=f"plain_folder/{p.relative_to(plain_dir).as_posix()}",
+            disk_path=p,
+        )
+        for p in plain_dir.rglob("*")
+        if p.is_file()
+    ]
+    bf_folder = bfs.open_browser_files(folder_handles)
+    assert bf_folder.filename.endswith("/plain_folder")
+    assert [g["custom_name"] for g in bf_folder.list_data_groups(retrieve_custom_name=True)] == [
+        "folder_group"
+    ]
+    bf_folder.close()
+    assert not disk_fs.active_mounts
+
+    # 3. Direct-root contents (`zarr.json` dropped directly without enclosing folder)
+    root_handles = [
+        types.SimpleNamespace(
+            name=p.name,
+            webkitRelativePath="",
+            relativePath=p.relative_to(plain_dir).as_posix(),
+            disk_path=p,
+        )
+        for p in plain_dir.rglob("*")
+        if p.is_file()
+    ]
+    bf_root = bfs.open_browser_files(root_handles)
+    assert not bf_root.filename.endswith(".zarr")
+    assert [g["custom_name"] for g in bf_root.list_data_groups(retrieve_custom_name=True)] == [
+        "folder_group"
+    ]
+    bf_root.close()
+    assert not disk_fs.active_mounts
+
+
 def test_bls_file_input_closes_previous_file_on_switch_and_strips_trailing_slash(tmp_path):
     events = []
     p1 = tmp_path / "one.brim.zarr"

@@ -34,6 +34,7 @@ import param
 from panel.custom import Child, JSComponent
 
 from .environment import running_from_pyodide
+from .logging import logger
 from .utils import catch_and_notify
 from .widgets import CustomPMuiCard, PathSelectorMixin
 
@@ -168,8 +169,9 @@ def mount_browser_files(files):
     except Exception:
         try:
             fs.rmdir(mountpoint)
-        except Exception:
-            pass
+        except Exception as cleanup_err:
+            # Best-effort directory cleanup; do not mask the original mount error.
+            logger.debug(f"Failed to remove temporary mountpoint {mountpoint}: {cleanup_err}")
         raise
 
 
@@ -181,8 +183,9 @@ def unmount_browser_files(mountpoint: str) -> None:
     finally:
         try:
             fs.rmdir(mountpoint)
-        except Exception:
-            pass
+        except Exception as cleanup_err:
+            # Best-effort directory removal after unmounting.
+            logger.debug(f"Failed to remove unmounted directory {mountpoint}: {cleanup_err}")
 
 
 def _attach_unmount_on_close(bls_file, mountpoint: str) -> None:
@@ -229,8 +232,9 @@ def open_browser_files(files):
     except Exception:
         try:
             unmount_browser_files(mountpoint)
-        except Exception:
-            pass
+        except Exception as cleanup_err:
+            # Best-effort unmount; preserve the original File open exception.
+            logger.debug(f"Failed to unmount {mountpoint} after open failure: {cleanup_err}")
         raise
 
     _attach_unmount_on_close(bls_file, mountpoint)
