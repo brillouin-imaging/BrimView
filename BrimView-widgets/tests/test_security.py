@@ -208,9 +208,10 @@ def test_zarr_file_js_is_bundled_and_configured_for_webapp_build(tmp_path, monke
     import importlib.util
     import runpy
 
-    assert bfs._ZARR_FILE_JS_PATH.is_file()
+    zarr_js_path = REPO_ROOT / "BrimView-widgets" / "brimview_widgets" / "zarr_file.js"
+    assert zarr_js_path.is_file()
     assert importlib.resources.files("brimview_widgets").joinpath("zarr_file.js").is_file()
-    js_text = bfs._ZARR_FILE_JS_PATH.read_text(encoding="utf-8")
+    js_text = zarr_js_path.read_text(encoding="utf-8")
     assert "export { ZarrFile, init_file}" in js_text
 
     # Verify browser_file_selectors no longer references @main on jsDelivr.
@@ -221,7 +222,7 @@ def test_zarr_file_js_is_bundled_and_configured_for_webapp_build(tmp_path, monke
     # and enforces Panel >= 1.11.2.
     monkeypatch.chdir(REPO_ROOT)
     build_webapp = runpy.run_path(str(REPO_ROOT / "src" / "build_webapp.py"))
-    assert Path(build_webapp["ZARR_FILE_JS"]).resolve() == bfs._ZARR_FILE_JS_PATH.resolve()
+    assert Path(build_webapp["ZARR_FILE_JS"]).resolve() == zarr_js_path.resolve()
     assert build_webapp["BRIMFILE_GIT_REF"] == "main"
     assert build_webapp["MIN_PANEL_VERSION"] >= (1, 11, 2)
 

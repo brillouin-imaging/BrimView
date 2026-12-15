@@ -169,33 +169,22 @@ def build_ui():
         )
 
     logger.info("Building UI")
+    FileSelector = brimview_widgets.BlsFileInput()
+    sampledata_selector = brimview_widgets.SampledataLoader()
+    sampledata_selector.set_update_function(
+        lambda file_path: FileSelector.external_file_update(
+            bls.File(file_path, mode="r")
+        )
+    )
+
     if use_pyodide_ui:  # We're in the Pyodide case (or prerendering its preview)
         # Creating the file input widget
-
-        FileSelector = brimview_widgets.BlsFileInput()
         custom_file_loader.set_update_function(FileSelector.external_file_update)
 
         s3_file_selector = brimview_widgets.S3FileSelector()
-
-        def load_s3_file(file_path):
-            """
-            Open a zarr file from S3 in Pyodide, as a `bls.File`.
-            """
-            # open_browser_zarr expects a list, even for a single URL (same input as a list of picked files)
-            return brimview_widgets.open_browser_zarr([file_path])
-
         s3_file_selector.set_update_function(
             lambda file_path: FileSelector.external_file_update(
-                # In pyodide, bls.File expect the param to already be a correct zarr obj
-                load_s3_file(file_path)
-            )
-        )
-
-        sampledata_selector = brimview_widgets.SampledataLoader()
-        sampledata_selector.set_update_function(
-            lambda file_path: FileSelector.external_file_update(
-                # In pyodide, bls.File expect the param to already be a correct zarr obj
-                load_s3_file(file_path)
+                bls.File(file_path, mode="r")
             )
         )
 
@@ -216,7 +205,6 @@ def build_ui():
 
         # Creating the file input widget
         file_widget = brimview_widgets.TinkerFileSelector()
-        FileSelector = brimview_widgets.BlsFileInput()
         file_widget.set_update_function(
             lambda file_path: FileSelector.external_file_update(
                 bls.File(file_path, mode=FileSelector._file_open_mode())
@@ -224,12 +212,6 @@ def build_ui():
             s3_func=lambda file_path: FileSelector.external_file_update(
                 bls.File(file_path, mode="r")
             ),
-        )
-        sampledata_selector = brimview_widgets.SampledataLoader()
-        sampledata_selector.set_update_function(
-            lambda file_path: FileSelector.external_file_update(
-                bls.File(file_path, mode="r")
-            )
         )
 
         # Creating the treatment widget
