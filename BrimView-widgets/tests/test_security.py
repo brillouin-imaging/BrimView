@@ -199,32 +199,29 @@ def test_bls_file_input_removes_unused_filedropper_temp_writers():
 
 
 # ---------------------------------------------------------------------------
-# SEC-6: Bundled zarr_file.js pulled fresh on every build (no runtime @main CDN fetch)
+# SEC-6: Native Pyodide zarr (no runtime jsDelivr / zarrita / zarr_file.js fetch)
 # ---------------------------------------------------------------------------
 
 
-def test_zarr_file_js_is_bundled_and_configured_for_webapp_build(tmp_path, monkeypatch):
-    import importlib.resources
+def test_browser_loader_has_no_cdn_zarr_js_and_wheel_ships_picker(tmp_path, monkeypatch):
     import importlib.util
     import runpy
 
-    zarr_js_path = REPO_ROOT / "BrimView-widgets" / "brimview_widgets" / "zarr_file.js"
-    assert zarr_js_path.is_file()
-    assert importlib.resources.files("brimview_widgets").joinpath("zarr_file.js").is_file()
-    js_text = zarr_js_path.read_text(encoding="utf-8")
-    assert "export { ZarrFile, init_file}" in js_text
-
-    # Verify browser_file_selectors no longer references @main on jsDelivr.
+    # Verify browser_file_selectors no longer references zarr_file.js, zarrita, or jsDelivr.
     py_source = Path(bfs.__file__).read_text(encoding="utf-8")
+    assert "zarr_file.js" not in py_source
     assert "brimfile@main" not in py_source
+    assert "cdn.jsdelivr.net" not in py_source
+    assert "zarrita" not in py_source
 
-    # Verify build_webapp.py points to the bundled zarr_file.js, defaults to pulling `main`,
-    # and enforces Panel >= 1.11.2.
+    # Verify build_webapp.py defaults BRIMFILE_GIT_REF to `main`, enforces Panel >= 1.11.2,
+    # includes `zarr` in PYODIDE_REQUIREMENTS, and no longer bundles zarr_file.js.
     monkeypatch.chdir(REPO_ROOT)
     build_webapp = runpy.run_path(str(REPO_ROOT / "src" / "build_webapp.py"))
-    assert Path(build_webapp["ZARR_FILE_JS"]).resolve() == zarr_js_path.resolve()
+    assert "ZARR_FILE_JS" not in build_webapp
     assert build_webapp["BRIMFILE_GIT_REF"] == "main"
     assert build_webapp["MIN_PANEL_VERSION"] >= (1, 11, 2)
+    assert "zarr" in build_webapp["PYODIDE_REQUIREMENTS"]
 
     if importlib.util.find_spec("hatchling") is not None:
         import hatchling.build
@@ -232,26 +229,22 @@ def test_zarr_file_js_is_bundled_and_configured_for_webapp_build(tmp_path, monke
         monkeypatch.chdir(REPO_ROOT / "BrimView-widgets")
         wheel_name = hatchling.build.build_wheel(str(tmp_path))
         with zipfile.ZipFile(tmp_path / wheel_name) as zf:
-            assert "brimview_widgets/zarr_file.js" in zf.namelist()
             assert "brimview_widgets/browser_file_picker.js" in zf.namelist()
+            assert "brimview_widgets/zarr_file.js" not in zf.namelist()
 
 
-def test_build_brimfile_wheel_pulls_fresh_zarr_file_js_on_every_build(tmp_path, monkeypatch):
+def test_build_brimfile_wheel_builds_fresh_wheel_from_git_ref(tmp_path, monkeypatch):
     import runpy
 
     monkeypatch.chdir(REPO_ROOT)
     build_webapp = runpy.run_path(str(REPO_ROOT / "src" / "build_webapp.py"))
     build_brimfile_wheel = build_webapp["build_brimfile_wheel"]
 
-    upstream_js_payload = {"content": "// upstream revision 1\nexport { ZarrFile, init_file };\n"}
     checked_out_refs = []
 
     def fake_subprocess_run(cmd, check=True, **kwargs):
         if cmd[:2] == ["git", "clone"]:
-            clone_dir = Path(cmd[-1])
-            js_file = clone_dir / "src" / "js" / "zarr_file.js"
-            js_file.parent.mkdir(parents=True, exist_ok=True)
-            js_file.write_text(upstream_js_payload["content"], encoding="utf-8")
+            Path(cmd[-1]).mkdir(parents=True, exist_ok=True)
         elif len(cmd) >= 4 and cmd[0] == "git" and cmd[3] == "checkout":
             checked_out_refs.append(cmd[4])
         elif "-m" in cmd and "build" in cmd:
@@ -261,19 +254,14 @@ def test_build_brimfile_wheel_pulls_fresh_zarr_file_js_on_every_build(tmp_path, 
 
     monkeypatch.setattr(build_brimfile_wheel.__globals__["subprocess"], "run", fake_subprocess_run)
 
-    target_js = tmp_path / "zarr_file.js"
-    target_js.write_text("// stale copy\n", encoding="utf-8")
     wheels_out = tmp_path / "wheels"
-
-    wheel_1 = build_brimfile_wheel(wheels_out, zarr_js_dest=target_js)
+    wheel_1 = build_brimfile_wheel(wheels_out)
     assert wheel_1.is_file()
-    assert target_js.read_text(encoding="utf-8") == "// upstream revision 1\nexport { ZarrFile, init_file };\n"
+    assert wheel_1.name == "brimfile-1.8.0-py3-none-any.whl"
 
-    # Simulate an upstream commit to zarr_file.js in brimfile and rebuild.
-    upstream_js_payload["content"] = "// upstream revision 2\nexport { ZarrFile, init_file };\n"
-    build_brimfile_wheel(wheels_out, zarr_js_dest=target_js)
-    assert target_js.read_text(encoding="utf-8") == "// upstream revision 2\nexport { ZarrFile, init_file };\n"
-    assert checked_out_refs == ["main", "main"]
+    wheel_2 = build_brimfile_wheel(wheels_out, git_ref="zarr-pyodide-implementation")
+    assert wheel_2.is_file()
+    assert checked_out_refs == ["main", "zarr-pyodide-implementation"]
 
 
 # ---------------------------------------------------------------------------

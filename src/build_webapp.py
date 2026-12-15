@@ -11,17 +11,16 @@ from packaging.version import Version
 
 MIN_PANEL_VERSION = (1, 11, 2)
 # Git ref (branch, tag, or commit SHA) of `brimfile` cloned on each build; defaults to `main`
-# so every webapp build pulls the latest `brimfile` wheel and `zarr_file.js` together.
+# so every webapp build pulls the latest `brimfile` wheel.
 BRIMFILE_GIT_REF = os.environ.get("BRIMFILE_GIT_REF", "main")
 
 WIDGETS_PROJECT_DIR = pathlib.Path("./BrimView-widgets")
-ZARR_FILE_JS = WIDGETS_PROJECT_DIR / "brimview_widgets" / "zarr_file.js"
 PROJECT_FILE = pathlib.Path("./src/index.py")
 NO_JSPI_FILE = pathlib.Path("./src/no_jspi.html")
 LOGO_FILE = pathlib.Path("./src/BrimView.png")
 OUTPUT_DIR = pathlib.Path("pyodide")
 
-# Explicit PyPI packages installed alongside Panel, Bokeh, and the packed local wheels.
+# Explicit PyPI/Pyodide packages installed alongside Panel, Bokeh, and the packed local wheels.
 PYODIDE_REQUIREMENTS = [
     "HDF5_BLS_treat",
     "holoviews",
@@ -29,6 +28,7 @@ PYODIDE_REQUIREMENTS = [
     "scipy",
     "tifffile",
     "xarray",
+    "zarr",
 ]
 
 # Use the pre-compiled (pyc) Pyodide build (faster startup; set False if debugging pyc issues,
@@ -76,7 +76,6 @@ def build_local_widgets_wheel(widgets_project_dir, output_dir) -> pathlib.Path:
 
 def build_brimfile_wheel(
     output_dir,
-    zarr_js_dest: pathlib.Path | None = ZARR_FILE_JS,
     git_ref: str = BRIMFILE_GIT_REF,
 ) -> pathlib.Path:
     output_path = pathlib.Path(output_dir)
@@ -92,17 +91,6 @@ def build_brimfile_wheel(
         )
         subprocess.run(["git", "-C", str(project_path), "fetch", "--tags"], check=True)
         subprocess.run(["git", "-C", str(project_path), "checkout", git_ref], check=True)
-
-        brimfile_zarr_js = project_path / "src" / "js" / "zarr_file.js"
-        if not brimfile_zarr_js.is_file():
-            raise FileNotFoundError(
-                f"Expected zarr_file.js not found in brimfile checkout: {brimfile_zarr_js}"
-            )
-        if zarr_js_dest is not None:
-            zarr_js_target = pathlib.Path(zarr_js_dest)
-            zarr_js_target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(brimfile_zarr_js, zarr_js_target)
-            print(f">> Pulled latest zarr_file.js from brimfile -> {zarr_js_target}")
 
         subprocess.run(
             [sys.executable, "-m", "build", "--wheel", "--outdir", str(dist_dir), str(project_path)],
@@ -128,7 +116,6 @@ def clean_generated_outputs(output_dir: pathlib.Path, app_stem: str):
         output_dir / f"{app_stem}.html",
         output_dir / f"{app_stem}.js",
         output_dir / f"{app_stem}.resources.zip",
-        output_dir / "zarr_file.js",
         *output_dir.glob("*.whl"),
     ]:
         if stale.exists():
@@ -145,7 +132,7 @@ def main():
     clean_generated_outputs(OUTPUT_DIR, app_stem)
 
     with tempfile.TemporaryDirectory() as wheels_dir:
-        brimfile_wheel = build_brimfile_wheel(wheels_dir, zarr_js_dest=ZARR_FILE_JS)
+        brimfile_wheel = build_brimfile_wheel(wheels_dir)
         widgets_wheel = build_local_widgets_wheel(WIDGETS_PROJECT_DIR, wheels_dir)
 
         requirements = [
@@ -187,12 +174,9 @@ def main():
         if not expected.is_file():
             raise RuntimeError(f"Expected converted artifact was not generated: {expected}")
 
-    print(">> Copying static assets (no_jspi.html, BrimView.png, zarr_file.js) to output folder...")
+    print(">> Copying static assets (no_jspi.html, BrimView.png) to output folder...")
     shutil.copy2(NO_JSPI_FILE, OUTPUT_DIR)
     shutil.copy2(LOGO_FILE, OUTPUT_DIR)
-    shutil.copy2(ZARR_FILE_JS, OUTPUT_DIR / "zarr_file.js")
-    if not (OUTPUT_DIR / "zarr_file.js").is_file():
-        raise RuntimeError(f"Expected zarr_file.js artifact was not copied: {OUTPUT_DIR / 'zarr_file.js'}")
     (OUTPUT_DIR / "src").mkdir(parents=True, exist_ok=True)
     shutil.copy2(LOGO_FILE, OUTPUT_DIR / "src")
 
