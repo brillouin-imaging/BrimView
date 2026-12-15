@@ -88,6 +88,17 @@ class S3FileSelector(PathSelectorMixin, pn.viewable.Viewer):
             self._load_s3_file, ["enter_pressed"], onlychanged=False
         )
 
+    def input_and_load_s3_file(self, s3_url: str):
+        """Populate the S3 link field with ``s3_url`` and trigger loading it once ready."""
+        self.s3_link.value = s3_url
+
+        def _trigger_s3_loading():
+            # Trigger the click of the button
+            # https://discourse.holoviz.org/t/how-to-trigger-on-click-event-of-the-button-widget/1996/3
+            self.s3_load_button.clicks += 1
+
+        pn.state.onload(_trigger_s3_loading)
+
     @catch_and_notify(prefix="<b>Load S3 file: </b>")
     def _load_s3_file(self, event):
         s3_path = self.s3_link.value

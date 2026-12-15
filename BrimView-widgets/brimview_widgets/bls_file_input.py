@@ -116,7 +116,7 @@ class BlsFileInput(WidgetBase, PyComponent):
         if self.bls_file is None:
             title = self.label
         else:
-            title = f"File: {os.path.basename(self.bls_file.filename)}"
+            title = f"File: {os.path.basename(self.bls_file.filename.rstrip('/\\'))}"
 
         self._main_card.set_title(title)
 
@@ -126,13 +126,19 @@ class BlsFileInput(WidgetBase, PyComponent):
         Create a new BLS file object from an existing file.
         This is used to create a new BLS file object from a file that has been uploaded.
         """
+        old_file = self.bls_file
         try:
             self.loading = True
-            if self.bls_file is not None:
-                # Manual reset
+            if old_file is not None:
+                # Manual reset so downstream widgets drop references before closing.
                 self.data_group = None
                 self.data_parameter = None
                 self.bls_file = None
+                if old_file is not file:
+                    try:
+                        old_file.close()
+                    except Exception as close_err:
+                        logger.warning(f"Failed to close previous BLS file: {close_err}")
 
             self.bls_file = file
         except Exception as e:

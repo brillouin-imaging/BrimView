@@ -6,7 +6,7 @@ There are 4 main sub-projects to BrimView:
 
 - [BrimView-widgets](./BrimView-widgets/): contains the python code to create the different panel widgets to visualize and interact with the .brim files. **If you want to add/change/create widgets, start here**
 
-- [BrimView](./src/): This is the "panel glue code" that mixes all the different widget together in a meaningfull way. It also contains some version-specific code, ie some .js to open zarr files in the WASM-version. You'll also find the version-specific build script. **If you want to change which widgets are displayed, start here**.
+- [BrimView](./src/): This is the "panel glue code" that mixes all the different widget together in a meaningfull way. You'll also find the version-specific build scripts. **If you want to change which widgets are displayed, start here**.
 
 - [brimfile](https://github.com/brillouin-imaging/brimfile): This is the Python library that allows to read and write .brim files. **If you want to create a (BrimView independent) brim-file compatible software, go there.** 
 

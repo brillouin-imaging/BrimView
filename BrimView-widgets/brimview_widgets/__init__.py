@@ -10,11 +10,11 @@ from .bls_metadata import BlsMetadata
 from .debug_report_widget import DebugReport
 from .environment import running_from_pyodide
 from .bls_statistics import BlsStatistics
+from .bls_zarr_info import BlsZarrInfo
 
-from .browser_file_selectors import CustomJSFileInput, open_browser_zarr
+from .browser_file_selectors import CustomJSFileInput
 
-# Keep treatment widget out of the wasm package
+# Keep desktop-only widgets out of the wasm package
 if not running_from_pyodide:
-    from .bls_zarr_info import BlsZarrInfo
     from .local_file_selectors import TinkerFileSelector
     from .bls_do_treatment import BlsDoTreatment

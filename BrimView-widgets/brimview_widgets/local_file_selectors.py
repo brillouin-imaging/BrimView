@@ -58,14 +58,9 @@ class TinkerFileSelector(PathSelectorMixin, pn.viewable.Viewer):
 
     def input_and_load_s3_file(self, s3_url: str):
         """
-            This function takes the url to an s3 file and load it as the current image
+        This function takes the url to an s3 file and loads it as the current image.
         """
-        self.s3FileSelector.s3_link.value = s3_url
-        async def _trigger_S3_loading():
-            # trigger the click of the button
-            # https://discourse.holoviz.org/t/how-to-trigger-on-click-event-of-the-button-widget/1996/3
-            self.s3FileSelector.s3_load_button.clicks +=1
-        pn.state.onload(_trigger_S3_loading)
+        self.s3FileSelector.input_and_load_s3_file(s3_url)
 
     def _show_file_dialog(self, event):
         self.selection_alert.visible = False

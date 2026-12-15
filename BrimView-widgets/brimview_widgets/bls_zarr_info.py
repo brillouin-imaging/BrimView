@@ -94,7 +94,7 @@ class BlsZarrInfo(WidgetBase, PyComponent):
             return pn.ui.Markdown("")
 
         store = self.value._file._store
-        size = sync(store.getsize_prefix("/"))
+        size = _get_store_total_size(store)
         readable_size = bytes_human_string(size)
         msg = f"Reported file size: **{readable_size}** (= {size} bytes)"
         logger.debug(msg)
@@ -243,6 +243,30 @@ def dict_to_tabulator_df(data: dict) -> pd.DataFrame:
     walk(data)
 
     return pd.DataFrame(rows)
+
+
+def _get_store_total_size(store) -> int:
+    """Return total stored bytes for ``store`` without eagerly reading ZIP entries."""
+    # Upstream zarr.storage.ZipStore (unlike brimfile._stores._LazyZipStore) inherits
+    # Store.getsize, which reads and decompresses every archive entry into memory.
+    # Read central-directory metadata in O(1) if an un-subclassed ZipStore is passed.
+    if type(store) is zarr.storage.ZipStore:
+        if not getattr(store, "_is_open", True) and hasattr(store, "_sync_open"):
+            store._sync_open()
+        zf = getattr(store, "_zf", None)
+        if zf is not None:
+            lock = getattr(store, "_lock", None)
+            if lock is not None:
+                with lock:
+                    infos = list(zf.infolist())
+            else:
+                infos = list(zf.infolist())
+            latest_sizes: dict[str, int] = {}
+            for info in infos:
+                if not info.is_dir():
+                    latest_sizes[info.filename] = info.file_size
+            return sum(latest_sizes.values())
+    return sync(store.getsize_prefix(""))
 
 
 def bytes_human_string(num_bytes):
