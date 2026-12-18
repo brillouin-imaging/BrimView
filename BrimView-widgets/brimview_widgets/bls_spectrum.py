@@ -567,11 +567,9 @@ class BlsSpectrumVisualizer(WidgetBase, PyComponent):
         stored_upper_bounds = {}
         stored_starting_values = {}
         stored_lower_bounds = {}
-        # Without analysis results the stored values are the ones estimated for the first
-        # pixel: they are only kept if the user chose them, otherwise every pixel gets its own.
-        if self.auto_refit.fitted_parameters is not None and (
-            has_analysis or self.auto_refit.user_edited
-        ):
+        # Only reuse stored starting values/bounds when the user explicitly edited them;
+        # otherwise every pixel starts from its own saved fit (or estimated initial guess).
+        if self.auto_refit.fitted_parameters is not None and self.auto_refit.user_edited:
             rows: pd.DataFrame = self.auto_refit.fitted_parameters
             # Converting from pd.DataFrame into the dict of parameters
             for (

@@ -360,3 +360,80 @@ def test_auto_refit_warns_cleanly_when_too_few_finite_points(
     ]
     assert len(refit_warnings) >= 1
     assert spectrum_env.spectrum.auto_refit.fitted_parameters is None
+
+
+def test_auto_refit_with_analysis_uses_each_pixels_saved_fit_unless_user_edited(
+    spectrum_env, tmp_path
+):
+    """BUG-3: clicking a new pixel with analysis results uses that pixel's saved fit as p0."""
+    path = tmp_path / "multi_pixel_analysis.brim.zip"
+    shift, width, amplitude = _make_brim_file(
+        path,
+        shape=(1, 3, 4),
+        anti_stokes_offset=10.0,
+        stokes_offset=10.0,
+        with_analysis=True,
+    )
+
+    spectrum_env.load(path)
+    refit = spectrum_env.spectrum.auto_refit
+    refit._process_switch.value = True
+
+    # Pixel 1: starting values come from Pixel 1's saved fit
+    spectrum_env.click(z=0, y=0, x=1)
+    spectrum_env.spectrum.plot_spectrum()
+    assert spectrum_env.problems() == []
+    p1 = refit.fitted_parameters.set_index(["Peak", "Parameter"])
+    assert p1.loc[("0", "nu0"), "Starting value"] == pytest.approx(shift[0, 0, 1])
+    assert p1.loc[("1", "nu0"), "Starting value"] == pytest.approx(-shift[0, 0, 1])
+    assert p1.loc[("0", "a"), "Starting value"] == pytest.approx(amplitude[0, 0, 1])
+
+    # Pixel 2 (no user edit): starting values must update to Pixel 2's saved fit, not Pixel 1's
+    spectrum_env.click(z=0, y=2, x=3)
+    spectrum_env.spectrum.plot_spectrum()
+    assert spectrum_env.problems() == []
+    p2 = refit.fitted_parameters.set_index(["Peak", "Parameter"])
+    assert p2.loc[("0", "nu0"), "Starting value"] == pytest.approx(shift[0, 2, 3])
+    assert p2.loc[("1", "nu0"), "Starting value"] == pytest.approx(-shift[0, 2, 3])
+    assert p2.loc[("0", "a"), "Starting value"] == pytest.approx(amplitude[0, 2, 3])
+    assert not np.isclose(
+        p2.loc[("0", "nu0"), "Starting value"], p1.loc[("0", "nu0"), "Starting value"]
+    )
+    assert not np.isclose(
+        p2.loc[("0", "a"), "Starting value"], p1.loc[("0", "a"), "Starting value"]
+    )
+
+    # Once the user edits constraints, those starting values/bounds persist across pixel clicks
+    mask = (refit.fitted_parameters["Peak"] == "0") & (
+        refit.fitted_parameters["Parameter"] == "nu0"
+    )
+    refit.fitted_parameters.loc[mask, "Starting value"] = 5.15
+    refit.fitted_parameters.loc[mask, "Lower bound"] = 4.0
+    refit.fitted_parameters.loc[mask, "Upper bound"] = 6.5
+    chosen_starts = refit.fitted_parameters.set_index(["Peak", "Parameter"])[
+        "Starting value"
+    ].copy()
+    refit._on_constraint_edit(None)
+
+    spectrum_env.click(z=0, y=1, x=1)
+    spectrum_env.spectrum.plot_spectrum()
+    assert spectrum_env.problems() == []
+    p3_edited = refit.fitted_parameters.set_index(["Peak", "Parameter"])
+    np.testing.assert_allclose(
+        p3_edited["Starting value"].values, chosen_starts.values
+    )
+    assert p3_edited.loc[("0", "nu0"), "Lower bound"] == pytest.approx(4.0)
+    assert p3_edited.loc[("0", "nu0"), "Upper bound"] == pytest.approx(6.5)
+
+    # Resetting constraints restores per-pixel saved fit starting values and infinite bounds
+    refit._reset_fitted_parameters(None)
+    assert not refit.user_edited
+    spectrum_env.spectrum.plot_spectrum()
+    p3_reset = refit.fitted_parameters.set_index(["Peak", "Parameter"])
+    assert p3_reset.loc[("0", "nu0"), "Starting value"] == pytest.approx(shift[0, 1, 1])
+    assert p3_reset.loc[("0", "a"), "Starting value"] == pytest.approx(
+        amplitude[0, 1, 1]
+    )
+    assert np.isneginf(p3_reset.loc[("0", "nu0"), "Lower bound"])
+    assert np.isposinf(p3_reset.loc[("0", "nu0"), "Upper bound"])
+
