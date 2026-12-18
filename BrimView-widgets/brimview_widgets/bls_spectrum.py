@@ -13,7 +13,7 @@ from .models import BlsProcessingModels, MultiPeakModel
 from .fit_initial_guess import initial_peak_guess, water_shift_and_width
 from .bls_data_visualizer import BlsDataVisualizer
 
-from .utils import catch_and_notify, safe_get, loading_spinner
+from .utils import catch_and_notify, safe_get, loading_spinner, notify
 from .logging import logger
 
 from panel.widgets.base import WidgetBase
@@ -454,9 +454,10 @@ class BlsSpectrumVisualizer(WidgetBase, PyComponent):
                 df_rows.append({"Peak": peak.name, "Parameter": parameter, "Value": value})
 
             if width is None or shift is None or amplitude is None:
-                pn.state.notifications.warning(
+                notify(
+                    "warning",
                     f"Skipping peak {peak.name} due to missing parameters: "
-                    f"width={width}, shift={shift}, amplitude={amplitude}"
+                    f"width={width}, shift={shift}, amplitude={amplitude}",
                 )
                 continue
             try:
@@ -465,9 +466,7 @@ class BlsSpectrumVisualizer(WidgetBase, PyComponent):
                 )
                 fits[peak.name] = y_values
             except Exception as e:
-                pn.state.notifications.error(
-                    f"Error computing fit for peak {peak.name}: {e}"
-                )
+                notify("error", f"Error computing fit for peak {peak.name}: {e}")
                 continue
 
         self.saved_fit.fitted_parameters = pd.DataFrame(df_rows)
@@ -502,7 +501,8 @@ class BlsSpectrumVisualizer(WidgetBase, PyComponent):
                 water = water_shift_and_width(data)
             except ValueError as e:
                 water = None
-                pn.state.notifications.warning(
+                notify(
+                    "warning",
                     f"Auto re-fit: the shift and linewidth of water cannot be computed ({e}). "
                     "The starting values are estimated from the spectrum only.",
                     duration=8000,
@@ -688,8 +688,9 @@ class BlsSpectrumVisualizer(WidgetBase, PyComponent):
 
                     # If the user is not wanting to display the saved_fit, then let's just do this silently
                     if self.saved_fit.process:
-                        pn.state.notifications.warning(
-                            f"`Saved fit`: Continuing with default peak function \n ({e})"
+                        notify(
+                            "warning",
+                            f"`Saved fit`: Continuing with default peak function \n ({e})",
                         )
                     used_model = BlsProcessingModels.Lorentzian
                     tooltip_text = f"Impossible to use file's metadata to determine the peak model. Using a default peak model instead. \n(Reported error: *{e}*)"
@@ -764,7 +765,7 @@ class BlsSpectrumVisualizer(WidgetBase, PyComponent):
                     saved_curves = self.fitted_curves(x_range, z, y, x)
                     curves.extend(saved_curves)
             except Exception as e:
-                pn.state.notifications.warning(f"`Plot saved fit:` {e}")
+                notify("warning", f"`Plot saved fit:` {e}")
 
             try:
                 if self.auto_refit.process:
@@ -773,7 +774,7 @@ class BlsSpectrumVisualizer(WidgetBase, PyComponent):
                     )
                     curves.extend(refit_curves)
             except Exception as e:
-                pn.state.notifications.warning(f"`Auto-refit:` {e}")
+                notify("warning", f"`Auto-refit:` {e}")
 
         else:
             logger.warning("No BLS data available. Cannot plot spectrum.")

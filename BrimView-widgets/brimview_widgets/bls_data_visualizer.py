@@ -26,7 +26,7 @@ from .logging import logger
 
 import brimfile as bls
 from .bls_file_input import BlsFileInput
-from .utils import only_on_change, catch_and_notify
+from .utils import only_on_change, catch_and_notify, notify
 from .widgets import CustomPMuiCard
 import colorcet as cc
 import pandas as pd
@@ -973,7 +973,7 @@ class BlsDataVisualizer(WidgetBase, PyComponent):
             index = f"(z={ self.dataset_zyx_click[0]}, y={ self.dataset_zyx_click[1]}, x={self.dataset_zyx_click[2]})"
             user_msg = f"Clicked on pixel: \n 🌍: {unit} \n 🔢: {index}"
             logger.info(user_msg)
-            pn.state.notifications.info(user_msg)
+            notify("info", user_msg)
 
         _defer_param_update(_apply)
 

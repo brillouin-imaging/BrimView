@@ -83,6 +83,14 @@ def only_on_change(*param_names):
         return wrapper
     return decorator
 
+def notify(level: str, message: str, **kwargs) -> None:
+    """Show a Panel toast notification if ``pn.state.notifications`` is active."""
+    notifications = pn.state.notifications
+    if notifications is None:
+        return
+    getattr(notifications, level)(message, **kwargs)
+
+
 def _notify_exception(e: Exception, prefix: str, notification_type: str, duration: int, func_name: str) -> None:
     notifications = pn.state.notifications
     err_text = str(e)

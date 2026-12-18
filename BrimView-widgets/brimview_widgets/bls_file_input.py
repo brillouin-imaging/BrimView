@@ -228,9 +228,15 @@ class BlsFileInput(WidgetBase, PyComponent):
         (for example, in case of .zip storage, makes sure the data index file is updated)
         """
         if self.bls_file is not None:
+            if getattr(self.bls_file, "_workerfs_mountpoint", None):
+                logger.warning(
+                    "Cannot reload a browser WORKERFS-mounted file; skipping reload."
+                )
+                return
+
             # Keep info about what's currently loaded
             filepath = self.bls_file.filename
-            data_index = self.data.get_index()
+            data_index = self.data.get_index() if self.data is not None else None
             if self.bls_file.is_read_only():
                 mode = "r"
             else:
@@ -238,7 +244,14 @@ class BlsFileInput(WidgetBase, PyComponent):
 
             self.bls_file.close()  # Close the file to save changes
             self.bls_file = bls.File(filepath, mode=mode)  # Reopen in append mode
-            self.data = self.bls_file.get_data(data_index)
+            if data_index is not None:
+                if (
+                    self.data_group != data_index
+                    and data_index in self.param.data_group.objects.values()
+                ):
+                    self.data_group = data_index
+                else:
+                    self.data = self.bls_file.get_data(data_index)
 
     def __panel__(self):
         if is_pyodide_ui() or is_running_from_docker():

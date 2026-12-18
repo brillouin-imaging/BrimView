@@ -216,6 +216,9 @@ def _attach_unmount_on_close(bls_file, mountpoint: str) -> None:
             finally:
                 _unmount_once()
 
+    # Mark this `bls.File` instance as backed by an ephemeral Pyodide WORKERFS mount
+    # so callers (e.g. `BlsFileInput.reload_file`) know that `close()` unmounts the path.
+    bls_file._workerfs_mountpoint = mountpoint
     bls_file.close = _close
 
 

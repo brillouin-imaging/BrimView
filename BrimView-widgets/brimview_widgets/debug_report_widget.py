@@ -11,16 +11,20 @@ from .environment import running_from_pyodide
 
 def get_url():
     """
-    Returns a dict with full URL, browser type/version, OS, device, and language.
-    Works only in a running Panel server context.
+    Returns the current page URL if available in a running Panel server context.
     """
-    return f"url: {pn.state.location.href}"
+    location = pn.state.location
+    href = getattr(location, "href", None) if location is not None else None
+    return f"url: {href or 'Unknown'}"
 
 def browser_info():
-    ctx = pn.state.curdoc.session_context
-    if ctx and ctx.request:
-        ua = ctx.request.headers.get("User-Agent", "Unknown")
-        lang = ctx.request.headers.get("Accept-Language", "Unknown")
+    curdoc = pn.state.curdoc
+    ctx = getattr(curdoc, "session_context", None) if curdoc is not None else None
+    request = getattr(ctx, "request", None) if ctx is not None else None
+    if request is not None:
+        headers = getattr(request, "headers", None) or {}
+        ua = headers.get("User-Agent", "Unknown")
+        lang = headers.get("Accept-Language", "Unknown")
         return f"User-Agent: {ua}\nLanguage: {lang}"
     return "No browser info (probably not in a server context)"
 
