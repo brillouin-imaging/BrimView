@@ -5,6 +5,7 @@ spectra all have to keep working.
 """
 
 import asyncio
+import io
 
 import brimfile as bls
 import holoviews as hv
@@ -448,8 +449,9 @@ def test_csv_export_without_analysis(app, tmp_path, notifications):
     app.load(tmp_path / "a.brim.zip")
     app.click(y=1, x=2)
 
-    with open(app.spectrum.csv_export()) as f:
-        rows = [line for line in f.read().splitlines() if not line.startswith("#")]
+    buf = app.spectrum.csv_export()
+    assert isinstance(buf, io.StringIO)
+    rows = [line for line in buf.read().splitlines() if not line.startswith("#")]
     assert rows[0] == "Frequency,PSD"
     assert len(rows) - 1 == psd.shape[-1]
     assert app.problems() == []

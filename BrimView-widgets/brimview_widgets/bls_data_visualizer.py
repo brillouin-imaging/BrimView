@@ -1,5 +1,7 @@
+import io
 import math
 import numbers
+import tempfile
 import warnings
 
 import panel as pn
@@ -1071,14 +1073,12 @@ class BlsDataVisualizer(WidgetBase, PyComponent):
 
     def download_tiff(self):
         """
-        Converts the current selected and displayed data into a tiff file.
+        Converts the current selected and displayed data into an OME-TIFF buffer.
 
-        The file is saved in a temporary directory, and
-        it's path/name if returned. pmui.FileDownload will then
-        automatically download the file when the user clicks on the button.
+        The file is written inside a short-lived temporary directory, read into an
+        in-memory ``io.BytesIO`` buffer, and the temporary directory is immediately
+        removed before returning the buffer to ``pn.ui.FileDownload``.
         """
-        import tempfile
-
         if self.bls_data is None or self.bls_analysis is None:
             # (the export button is disabled in these cases, see `_update_result_selection_state`)
             logger.error("No data or no analysis results loaded, cannot download tiff")
@@ -1098,20 +1098,27 @@ class BlsDataVisualizer(WidgetBase, PyComponent):
             f"{bls_file_name}_{data_name}_{analysis_name}_{peak_name}.ome.tif"
         )
 
-        tmpdir_path = Path(tempfile.mkdtemp()).resolve()
-        file_path_obj = (tmpdir_path / filename).resolve()
-        if not file_path_obj.is_relative_to(tmpdir_path) or file_path_obj == tmpdir_path:
-            raise ValueError(f"Refusing to write outside temporary export directory: {filename!r}")
-        file_path = str(file_path_obj)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmpdir_path = Path(tmpdir).resolve()
+            file_path_obj = (tmpdir_path / filename).resolve()
+            if not file_path_obj.is_relative_to(tmpdir_path) or file_path_obj == tmpdir_path:
+                raise ValueError(f"Refusing to write outside temporary export directory: {filename!r}")
+            file_path = str(file_path_obj)
 
-        logger.info(f"Saving tiff to {file_path}")
-        path = self.bls_analysis.save_image_to_OMETiff(
-            self.result_quantity, self.result_peak, index=0, filename=file_path
-        )
+            logger.info(f"Saving tiff to {file_path}")
+            saved_path = self.bls_analysis.save_image_to_OMETiff(
+                self.result_quantity, self.result_peak, index=0, filename=file_path
+            )
+            saved_path_obj = Path(saved_path).resolve()
+            if not saved_path_obj.is_relative_to(tmpdir_path) or not saved_path_obj.is_file():
+                raise ValueError(
+                    f"Unexpected OME-TIFF export path outside temporary directory: {saved_path!r}"
+                )
+            logger.info(f"Saved tiff to {saved_path_obj}")
+            tiff_bytes = saved_path_obj.read_bytes()
 
-        logger.info(f"Saved tiff to {path}")
         self.result_download.filename = filename
-        return file_path
+        return io.BytesIO(tiff_bytes)
 
     def __panel__(self):
         """Use some fancier widget for some parameters"""

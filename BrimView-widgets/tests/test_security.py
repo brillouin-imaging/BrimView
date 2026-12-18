@@ -155,16 +155,23 @@ def test_sanitize_filename_strips_separators_and_traversal(raw, expected):
 
 
 def test_download_tiff_prevents_path_traversal_from_custom_names(monkeypatch, tmp_path):
+    import io
     import tempfile
 
-    export_dir = tmp_path / "export_tmp"
-    export_dir.mkdir()
-    monkeypatch.setattr(tempfile, "mkdtemp", lambda: str(export_dir))
+    created_dirs = []
+    real_tempdir = tempfile.TemporaryDirectory
+
+    def tracking_tempdir(*args, **kwargs):
+        td = real_tempdir(dir=tmp_path)
+        created_dirs.append(Path(td.name))
+        return td
+
+    monkeypatch.setattr(tempfile, "TemporaryDirectory", tracking_tempdir)
 
     saved_calls = []
 
     def fake_save_image(quantity, peak, index=0, filename=None):
-        saved_calls.append(filename)
+        saved_calls.append(Path(filename).resolve())
         Path(filename).write_bytes(b"FAKE_TIFF")
         return filename
 
@@ -180,12 +187,15 @@ def test_download_tiff_prevents_path_traversal_from_custom_names(monkeypatch, tm
         result_download=SimpleNamespace(filename=""),
     )
 
-    out_path = BlsDataVisualizer.download_tiff(dummy)
-    assert out_path is not None
-    resolved_out = Path(out_path).resolve()
-    assert resolved_out.parent == export_dir.resolve()
-    assert resolved_out.is_file()
+    out_buf = BlsDataVisualizer.download_tiff(dummy)
+    assert isinstance(out_buf, io.BytesIO)
+    assert out_buf.read() == b"FAKE_TIFF"
+    assert len(created_dirs) == 1
     assert len(saved_calls) == 1
+    assert saved_calls[0].parent == created_dirs[0].resolve()
+    # Temporary directory and file must be cleaned up on return (BUG-11)
+    assert not saved_calls[0].exists()
+    assert not created_dirs[0].exists()
     assert ".." not in dummy.result_download.filename
     assert "/" not in dummy.result_download.filename
     assert "\\" not in dummy.result_download.filename

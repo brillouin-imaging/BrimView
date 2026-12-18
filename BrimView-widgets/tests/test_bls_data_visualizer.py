@@ -322,3 +322,53 @@ def test_visualizer_handles_none_and_nan_pixel_sizes(
         (1, "px"),
     ]
     assert [n for n in shown if n[0] in ("warning", "error")] == []
+
+
+def test_download_tiff_returns_bytesio_and_cleans_up_tempdir(tmp_path, monkeypatch):
+    """BUG-11: download_tiff streams OME-TIFF via BytesIO and removes its temp directory."""
+    import io
+    import tempfile
+    from pathlib import Path
+
+    hv.extension("bokeh")
+    pn.extension(notifications=True)
+    monkeypatch.setattr(visualizer_module, "_defer_param_update", lambda fn: fn())
+
+    created_dirs = []
+    real_tempdir = tempfile.TemporaryDirectory
+
+    def tracking_tempdir(*args, **kwargs):
+        td = real_tempdir(dir=tmp_path)
+        created_dirs.append(Path(td.name))
+        return td
+
+    monkeypatch.setattr(tempfile, "TemporaryDirectory", tracking_tempdir)
+
+    path = tmp_path / "export.brim.zip"
+    _create_brim_with_pixel_size(path, (1.0, 2.0, 3.0), with_analysis=True)
+
+    file_input = BlsFileInput()
+    file_input.__panel__()
+    viz = BlsDataVisualizer(file_input)
+    viz.__panel__()
+
+    try:
+        file_input.external_file_update(bls.File(str(path), mode="r"))
+        buf = viz.download_tiff()
+        assert isinstance(buf, io.BytesIO)
+        data = buf.read()
+        # Standard TIFF / BigTIFF header starts with little-endian 'II' or big-endian 'MM'
+        assert data[:2] in (b"II", b"MM")
+        assert len(created_dirs) == 1
+        assert not created_dirs[0].exists()
+
+        # Also verify end-to-end FileDownload transfer works with the BytesIO callback
+        viz.result_download._transfer()
+        assert viz.result_download.data.startswith("data:image/tiff;base64,")
+        assert viz.result_download.filename.endswith(".ome.tif")
+        assert len(created_dirs) == 2
+        assert not created_dirs[1].exists()
+    finally:
+        if file_input.bls_file is not None:
+            file_input.bls_file.close()
+

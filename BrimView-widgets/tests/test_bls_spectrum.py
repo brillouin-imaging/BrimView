@@ -437,3 +437,63 @@ def test_auto_refit_with_analysis_uses_each_pixels_saved_fit_unless_user_edited(
     assert np.isneginf(p3_reset.loc[("0", "nu0"), "Lower bound"])
     assert np.isposinf(p3_reset.loc[("0", "nu0"), "Upper bound"])
 
+
+def test_csv_export_returns_stringio_and_guards_missing_or_sparse_spectrum(
+    spectrum_env, tmp_path
+):
+    """BUG-11: csv_export uses in-memory StringIO and guards missing/empty pixel spectra."""
+    import io
+
+    spectrum = spectrum_env.spectrum
+
+    # Before loading any file or clicking a pixel
+    assert spectrum._csv_download.disabled is True
+    assert spectrum.csv_export() is None
+    assert any(
+        kind == "warning" and "No spectrum" in msg
+        for kind, msg in spectrum_env.notifications
+    )
+
+    # Create a sparse brimfile where pixel (0, 0, 1) has no spectrum and (0, 0, 2) has one
+    pixel_map = np.array([[[-1, -1, 0]]])
+    psd = np.full((1, len(FREQ)), 42.0)
+    sparse_path = tmp_path / "sparse_csv.brim.zip"
+    f = bls.File.create(str(sparse_path))
+    try:
+        f.create_data_group_sparse(
+            psd,
+            FREQ,
+            dict(
+                Cartesian_visualisation=pixel_map,
+                Cartesian_visualisation_pixel=PIXEL_SIZE_UM,
+            ),
+            name="Sparse",
+        )
+    finally:
+        f.close()
+
+    spectrum_env.load(sparse_path)
+    # Still no pixel clicked
+    assert spectrum._csv_download.disabled is True
+    assert spectrum.csv_export() is None
+
+    # Click an empty sparse pixel -> bls_spectrum_in_image has None arrays
+    spectrum_env.click(z=0, y=0, x=1)
+    assert spectrum.bls_spectrum_in_image[0] is None
+    assert spectrum._csv_download.disabled is True
+    assert spectrum.csv_export() is None
+
+    # Click a valid pixel -> StringIO returned and FileDownload transfer succeeds
+    spectrum_env.click(z=0, y=0, x=2)
+    assert spectrum._csv_download.disabled is False
+    buf = spectrum.csv_export()
+    assert isinstance(buf, io.StringIO)
+    df = pd.read_csv(buf, comment="#")
+    assert list(df.columns) == ["Frequency", "PSD"]
+    assert len(df) == len(FREQ)
+
+    spectrum._csv_download._transfer()
+    assert spectrum._csv_download.data.startswith("data:text/plain")
+    assert spectrum._csv_download.filename == "raw_data.csv"
+
+

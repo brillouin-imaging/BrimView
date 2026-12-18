@@ -1,4 +1,4 @@
-import tempfile
+import io
 import pandas as pd
 import panel as pn
 import param
@@ -318,6 +318,13 @@ class BlsSpectrumVisualizer(WidgetBase, PyComponent):
         params["label"] = "Spectrum visualization"
         super().__init__(**params)
         self.tooltip = "**Click on the image** to display the spectrum at the selected pixel. If a fit model is available, it will be displayed as well."
+        self._csv_download = pn.ui.FileDownload(
+            callback=self.csv_export,
+            filename="raw_data.csv",
+            color="primary",
+            auto=True,
+            disabled=True,
+        )
         # Watch tap stream updates
 
         # Reference to the "main" plot_click
@@ -374,6 +381,9 @@ class BlsSpectrumVisualizer(WidgetBase, PyComponent):
             self.saved_fit.set_enabled(not no_analysis)
             if no_analysis:
                 self.saved_fit.fitted_parameters = None
+            if self.value is None or self.value.data is None:
+                self.bls_spectrum_in_image = None
+            self._csv_download.disabled = not self._has_spectrum()
 
     def _source_key(self):
         """Identifies the data group a spectrum comes from: (file, data group index)"""
@@ -709,6 +719,7 @@ class BlsSpectrumVisualizer(WidgetBase, PyComponent):
         self._spectrum_source = (
             self._source_key() if self.bls_spectrum_in_image is not None else None
         )
+        self._csv_download.disabled = not self._has_spectrum()
 
         now = time.time()
         logger.info(f"retrieve_point_rawdata at {now:.4f} seconds [done]")
@@ -851,39 +862,48 @@ class BlsSpectrumVisualizer(WidgetBase, PyComponent):
         header = "\n".join(f"# {line}" for line in header.splitlines())
         return header
 
+    def _has_spectrum(self) -> bool:
+        """Return True when a valid, non-empty pixel spectrum is currently loaded."""
+        return (
+            self.value is not None
+            and self.value.data is not None
+            and self.dataset_zyx_coord is not None
+            and self.bls_spectrum_in_image is not None
+            and self.bls_spectrum_in_image[0] is not None
+            and self.bls_spectrum_in_image[1] is not None
+        )
+
     @catch_and_notify(prefix="<b>Export CSV: </b>")
     def csv_export(self):
         """
-        Create a (temporary) CSV file, with the data from the current plot. This file can then be downloaded.
+        Create an in-memory CSV buffer with the data from the current plot for download.
 
-        The file had a header part (in comment style #), with all the metadata regarding this specific acquisition point.
+        The buffer has a header part (in comment style #), with all the metadata regarding this specific acquisition point.
 
-        Rough stucture:
+        Rough structure:
         ```
         # Spectrum from (z, y, x)
         #
         # {Metadata from the bls file}
         #
         # {Metadata from the specific spectrum}
-        frequency, PSD, [fits, ...]
+        Frequency,PSD,[fits, ...]
         -5.086766652931395,705.0,537.789088340407,1035.9203244463108
         -5.245067426251495,995.0,537.681849973285,1206.9780168102159
         -5.403368199571595,1372.0,537.5790197104791,1473.234854548628
         ```
 
         """
-        (z, y, x) = self.get_coordinates()
+        if not self._has_spectrum():
+            notify("warning", "No spectrum available to export.")
+            return None
 
-        # Get spectrum data
-        if self.value.data is not None:
-            PSD, frequency, PSD_unit, freq_unit = self.bls_spectrum_in_image
-            if self.value.analysis is not None:
-                fits = self._compute_fitted_curves(frequency, z, y, x)
-            else:
-                fits = {}  # no analysis results -> no saved fit
+        (z, y, x) = self.get_coordinates()
+        PSD, frequency, PSD_unit, freq_unit = self.bls_spectrum_in_image
+        if self.value.analysis is not None:
+            fits = self._compute_fitted_curves(frequency, z, y, x)
         else:
-            PSD, frequency = np.array([]), np.array([])
-            fits = {}
+            fits = {}  # no analysis results -> no saved fit
 
         # Prepare DataFrame
         df = pd.DataFrame(
@@ -895,20 +915,12 @@ class BlsSpectrumVisualizer(WidgetBase, PyComponent):
         for fit in fits:
             df[fit] = fits[fit]
 
-        # Create temporary file
-        tmp = tempfile.NamedTemporaryFile(
-            delete=False, suffix=".csv", mode="w", newline=""
-        )
-        tmp.write(self._csv_export_header())
-        tmp.write("\n")  # Starting at a new line
-        # Write CSV
-        df.to_csv(tmp, index=False, mode="a")
-
-        # Important: flush so the file is ready
-        tmp.flush()
-        tmp.seek(0)
-
-        return tmp.name
+        buf = io.StringIO()
+        buf.write(self._csv_export_header())
+        buf.write("\n")  # Starting at a new line
+        df.to_csv(buf, index=False)
+        buf.seek(0)
+        return buf
 
     def __panel__(self):
 
@@ -919,10 +931,7 @@ class BlsSpectrumVisualizer(WidgetBase, PyComponent):
                 height=300,  # Not the greatest solution
                 sizing_mode="stretch_width",
             ),
-            pn.ui.FileDownload(callback=self.csv_export, 
-                              filename="raw_data.csv",
-                              color="primary",
-                              auto=True,),
+            self._csv_download,
             pn.ui.FlexBox(self.auto_refit, self.saved_fit),
             title=self.label,
             spinner=self.spinner,
