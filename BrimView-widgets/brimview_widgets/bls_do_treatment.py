@@ -191,6 +191,8 @@ class BlsDoTreatment(pn.viewable.Viewer):
 
         self.progress_widget = ProgressWidget(step_interval=100, min_interval=1)
         self.spectrum_processing_limit = None
+        self._frequency_units = "GHz"
+        self._psd_units = "a.u."
 
     def button_click(self, event):
         """
@@ -215,6 +217,8 @@ class BlsDoTreatment(pn.viewable.Viewer):
                 return
             (PSD, frequency, PSD_units, frequency_units) = self.bls_data.get_PSD_as_spatial_map(broadcast_frequency=True)
             self._psd_shape = PSD.shape # Storing original shape to unflatten later
+            self._frequency_units = frequency_units or "GHz"
+            self._psd_units = PSD_units or "a.u."
             PSD_flat = PSD.reshape(-1, PSD.shape[-1])
             freq_flat = frequency.reshape(-1, frequency.shape[-1])
 
@@ -312,23 +316,22 @@ class BlsDoTreatment(pn.viewable.Viewer):
             raise ValueError("No BLS treatment available.")
 
         fitted_peaks = []
-        model = self.bls_options.model_fit
-        match model:
+        match self.bls_options.model_fit:
             case "Lorentzian":
-                model = bls.Data.AnalysisResults.FitModel.Lorentzian
+                fit_model = bls.Data.AnalysisResults.FitModel.Lorentzian
             case "Lorentzian elastic":
-                model = bls.Data.AnalysisResults.FitModel.Undefined
+                fit_model = bls.Data.AnalysisResults.FitModel.Undefined
             case "DHO":
-                model = bls.Data.AnalysisResults.FitModel.DHO
+                fit_model = bls.Data.AnalysisResults.FitModel.DHO
             case "DHO elastic":
-               model = bls.Data.AnalysisResults.FitModel.Undefined
+                fit_model = bls.Data.AnalysisResults.FitModel.Undefined
             case "Gaussian":
-                model = bls.Data.AnalysisResults.FitModel.Gaussian
+                fit_model = bls.Data.AnalysisResults.FitModel.Gaussian
             case _:
-                model = bls.Data.AnalysisResults.FitModel.Undefined
+                fit_model = bls.Data.AnalysisResults.FitModel.Undefined
 
         time_str = time.strftime("%Y%m%d-%H%M%S")
-        name = f"BrimView_{model}_{time_str}"
+        name = f"BrimView_{fit_model.name}_{time_str}"
         for (
             shift,
             amplitude,
@@ -364,19 +367,19 @@ class BlsDoTreatment(pn.viewable.Viewer):
             fitted_peaks.append(
                 {
                     "shift": shift,
-                    "shift_units": "GHz",
+                    "shift_units": self._frequency_units,
                     "width": linewidth,
-                    "width_units": "Hz",
+                    "width_units": self._frequency_units,
                     "amplitude": amplitude,
-                    "amplitude_units": "a.u.",
+                    "amplitude_units": self._psd_units,
                     "offset": offset,
-                    "offset_unit": "u.a",
+                    "offset_units": self._psd_units,
                 }
             )
         if len(fitted_peaks) == 1:
             self.bls_data.create_analysis_results_group(
                 (fitted_peaks[0]),
-                fit_model=model,
+                fit_model=fit_model,
                 name=name,
             )
         elif len(fitted_peaks) == 2:
@@ -389,7 +392,7 @@ class BlsDoTreatment(pn.viewable.Viewer):
             self.bls_data.create_analysis_results_group(
                 peak_anti_stokes,
                 peak_stokes,
-                fit_model=model,
+                fit_model=fit_model,
                 name=name,
             )
         else:
